@@ -1,0 +1,688 @@
+import * as cheerio from 'cheerio';
+import {
+  makeWorkId,
+  rewriteMediaUrl,
+  sanitizeHtml,
+  splitIntoParagraphs,
+  stripHtmlToText,
+  type Ao3Rating,
+  type ChapterStub,
+  type DiscoverResponse,
+  type SearchQuery,
+  type SearchResult,
+  type UnifiedChapter,
+  type UnifiedComment,
+  type UnifiedWork,
+  type WorkStatus,
+} from '@wattpad2017/shared';
+import { UpstreamHttpError } from '../utils/errors.js';
+import { PoliteRateLimiter } from '../utils/rateLimiter.js';
+
+const AO3_ORIGIN = 'https://archiveofourown.org';
+const AO3_USER_AGENT =
+  'PersonalReader2017/1.0 (+single-user polite client; respectful rate-limiting)';
+
+const AO3_RATING_IDS: Readonly<Record<Ao3Rating, string>> = {
+  not_rated: '9',
+  general: '10',
+  teen: '11',
+  mature: '12',
+  explicit: '13',
+};
+
+const AO3_WARNING_IDS: Readonly<Record<string, string>> = {
+  creator_chose_not_to_use: '14',
+  no_warnings: '16',
+  violence: '17',
+  graphic_violence: '17',
+  major_death: '18',
+  major_character_death: '18',
+  noncon: '19',
+  rape_noncon: '19',
+  underage: '20',
+};
+
+function resolveAo3WarningId(value: string): string {
+  const trimmed = value.trim();
+  return AO3_WARNING_IDS[trimmed] ?? trimmed;
+}
+
+/** AO3 tag URL encoding escapes special punctuation before percent-encoding. */
+function encodeAo3TagForPath(tag: string): string {
+  const escaped = tag
+    .trim()
+    .replace(/\//g, '*s*')
+    .replace(/\./g, '*d*')
+    .replace(/&/g, '*a*')
+    .replace(/#/g, '*h*')
+    .replace(/\?/g, '*q*');
+  return encodeURIComponent(escaped);
+}
+
+function parseCount(raw: string): number {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return 0;
+  const n = Number.parseInt(digits, 10);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function parseChapterCounts(raw: string): {
+  parts: number;
+  expectedParts: number | null;
+} {
+  const cleaned = raw.trim();
+  const match = /^([\d,]+)\s*\/\s*([\d,]+|\?)/.exec(cleaned);
+  if (!match) {
+    const single = parseCount(cleaned);
+    return { parts: Math.max(single, 1), expectedParts: single > 0 ? single : null };
+  }
+  const parts = parseCount(match[1] ?? '1');
+  const expectedToken = match[2] ?? '?';
+  const expectedParts = expectedToken === '?' ? null : parseCount(expectedToken);
+  return { parts: Math.max(parts, 1), expectedParts };
+}
+
+function deriveStatus(parts: number, expectedParts: number | null, completeHint?: boolean): WorkStatus {
+  if (completeHint === true) return 'completed';
+  if (expectedParts !== null && expectedParts > 0) {
+    return parts >= expectedParts ? 'completed' : 'ongoing';
+  }
+  return completeHint === false ? 'ongoing' : 'unknown';
+}
+
+function isAo3LockedPage($: cheerio.CheerioAPI): boolean {
+  const flashText = $('.flash.error, .flash.notice').text();
+  if (/only available to registered users/i.test(flashText)) {
+    return true;
+  }
+  return $('form#new_user_session').length > 0 && $('#workskin').length === 0;
+}
+
+function extractChapterIdFromHref(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+  const match = /\/chapters\/(\d+)/.exec(href);
+  return match?.[1];
+}
+
+function normalizeAo3Url(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/')) {
+    return `${AO3_ORIGIN}${trimmed}`;
+  }
+  return trimmed;
+}
+
+function extractTags($: cheerio.CheerioAPI, selector: string): string[] {
+  const result: string[] = [];
+  $(selector).each((_, el) => {
+    const text = $(el).text().trim();
+    if (text) result.push(text);
+  });
+  return result;
+}
+
+export interface Ao3AdapterOptions {
+  rateLimiter?: PoliteRateLimiter;
+}
+
+export class Ao3Adapter {
+  private readonly rateLimiter: PoliteRateLimiter;
+
+  constructor(options: Ao3AdapterOptions = {}) {
+    this.rateLimiter = options.rateLimiter ?? new PoliteRateLimiter();
+  }
+
+  private async fetchHtml(pathOrUrl: string, upstreamCookie?: string): Promise<string> {
+    const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${AO3_ORIGIN}${pathOrUrl}`;
+    const headers: Record<string, string> = {
+      'User-Agent': AO3_USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+    };
+
+    // Forward user's personal AO3 session cookie strictly to archiveofourown.org; never log it.
+    if (upstreamCookie?.trim()) {
+      headers['Cookie'] = upstreamCookie.trim();
+    }
+
+    const response = await this.rateLimiter.fetchWithBackoff(url, { headers });
+    if (response.status === 404) {
+      throw new UpstreamHttpError('AO3 resource not found', 404);
+    }
+    if (!response.ok) {
+      throw new UpstreamHttpError(
+        `AO3 upstream error (${response.status})`,
+        response.status,
+      );
+    }
+    return response.text();
+  }
+
+  async getWork(
+    workId: string,
+    _mediaProxyBase: string,
+    upstreamCookie?: string,
+  ): Promise<UnifiedWork> {
+    const html = await this.fetchHtml(
+      `/works/${encodeURIComponent(workId)}?view_adult=true`,
+      upstreamCookie,
+    );
+    const $ = cheerio.load(html);
+
+    if (isAo3LockedPage($)) {
+      return {
+        id: makeWorkId('ao3', workId),
+        source: 'ao3',
+        sourceId: workId,
+        title: 'Locked AO3 Work',
+        author: { name: 'AO3 Archive', id: 'ao3' },
+        coverUrl: null,
+        summary:
+          'This work is restricted to registered AO3 users. Add your personal _otwarchive_session cookie in Settings to read it.',
+        status: 'unknown',
+        language: 'English',
+        stats: { reads: 0, votes: 0, parts: 0 },
+        tags: { freeform: [] },
+        chapters: [],
+        updatedAt: new Date().toISOString(),
+        isLocked: true,
+      };
+    }
+
+    const title = $('h2.title.heading').first().text().trim() || 'Untitled';
+    const authorLink = $('h3.byline.heading a[rel="author"]').first();
+    const authorName =
+      authorLink.text().trim() || $('h3.byline.heading').first().text().trim() || 'Anonymous';
+    const authorHref = authorLink.attr('href') ?? '';
+    const authorIdMatch = /\/users\/([^/]+)/.exec(authorHref);
+    const authorId = authorIdMatch?.[1] ?? authorName;
+
+    const hits = parseCount($('dl.stats dd.hits').first().text());
+    const kudos = parseCount($('dl.stats dd.kudos').first().text());
+    const wordCount = parseCount($('dl.stats dd.words').first().text());
+    const { parts, expectedParts } = parseChapterCounts(
+      $('dl.stats dd.chapters').first().text(),
+    );
+
+    const statusLabel = $('dl.stats dt.status').first().text().trim();
+    const completeHint = /completed/i.test(statusLabel)
+      ? true
+      : /updated/i.test(statusLabel)
+        ? false
+        : undefined;
+    const status = deriveStatus(parts, expectedParts, completeHint);
+
+    const updatedAt =
+      $('dl.stats dd.status').first().text().trim() ||
+      $('dl.stats dd.published').first().text().trim() ||
+      new Date().toISOString();
+
+    const language = $('dl.work.meta dd.language').first().text().trim() || 'English';
+    const rating = $('dl.work.meta dd.rating.tags a.tag').first().text().trim() || undefined;
+
+    const summaryHtml = $('.preface .summary.module .userstuff').first().html() ?? '';
+    const summary = stripHtmlToText(summaryHtml);
+
+    const chapters: ChapterStub[] = [];
+    $('select#selected_id option').each((index, el) => {
+      const id = ($(el).attr('value') ?? '').trim();
+      const chTitle = $(el).text().trim() || `Chapter ${index + 1}`;
+      if (id) {
+        chapters.push({ id, title: chTitle, index });
+      }
+    });
+
+    if (chapters.length === 0) {
+      chapters.push({
+        id: 'single',
+        title,
+        index: 0,
+        ...(wordCount > 0 ? { wordCount } : {}),
+      });
+    }
+
+    const fandoms = extractTags($, 'dl.work.meta dd.fandom.tags a.tag');
+    const relationships = extractTags($, 'dl.work.meta dd.relationship.tags a.tag');
+    const characters = extractTags($, 'dl.work.meta dd.character.tags a.tag');
+    const warnings = extractTags($, 'dl.work.meta dd.warning.tags a.tag');
+    const categories = extractTags($, 'dl.work.meta dd.category.tags a.tag');
+    const freeform = extractTags($, 'dl.work.meta dd.freeform.tags a.tag');
+
+    return {
+      id: makeWorkId('ao3', workId),
+      source: 'ao3',
+      sourceId: workId,
+      title,
+      author: { name: authorName, id: authorId },
+      coverUrl: null,
+      summary,
+      status,
+      ...(rating ? { rating } : {}),
+      language,
+      stats: {
+        reads: hits,
+        votes: kudos,
+        parts: Math.max(parts, chapters.length),
+        expectedParts,
+        ...(wordCount > 0 ? { wordCount } : {}),
+      },
+      tags: {
+        ...(fandoms.length > 0 ? { fandoms } : {}),
+        ...(relationships.length > 0 ? { relationships } : {}),
+        ...(characters.length > 0 ? { characters } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
+        ...(categories.length > 0 ? { categories } : {}),
+        freeform,
+      },
+      chapters,
+      updatedAt,
+    };
+  }
+
+  async getChapter(
+    workId: string,
+    chapterId: string,
+    mediaProxyBase: string,
+    upstreamCookie?: string,
+  ): Promise<UnifiedChapter> {
+    const isSingle = chapterId === 'single' || chapterId === workId;
+    const path = isSingle
+      ? `/works/${encodeURIComponent(workId)}?view_adult=true`
+      : `/works/${encodeURIComponent(workId)}/chapters/${encodeURIComponent(chapterId)}?view_adult=true`;
+
+    const html = await this.fetchHtml(path, upstreamCookie);
+    const $ = cheerio.load(html);
+
+    if (isAo3LockedPage($)) {
+      return {
+        id: chapterId,
+        workId: makeWorkId('ao3', workId),
+        source: 'ao3',
+        title: 'Locked AO3 Chapter',
+        index: 0,
+        paragraphs: [],
+        isLocked: true,
+      };
+    }
+
+    // Determine chapter index and prev/next navigation from dropdown or nav links.
+    const optionIds: string[] = [];
+    let selectedIndex = 0;
+    $('select#selected_id option').each((idx, el) => {
+      const val = ($(el).attr('value') ?? '').trim();
+      if (val) {
+        optionIds.push(val);
+        if ($(el).attr('selected') !== undefined || val === chapterId) {
+          selectedIndex = idx;
+        }
+      }
+    });
+
+    const prevFromNav = extractChapterIdFromHref(
+      $('li.chapter.previous a').first().attr('href'),
+    );
+    const nextFromNav = extractChapterIdFromHref(
+      $('li.chapter.next a').first().attr('href'),
+    );
+
+    const prevChapterId =
+      prevFromNav ?? (selectedIndex > 0 ? optionIds[selectedIndex - 1] : undefined);
+    const nextChapterId =
+      nextFromNav ??
+      (selectedIndex + 1 < optionIds.length ? optionIds[selectedIndex + 1] : undefined);
+
+    const chapterHeading = $('#chapters .chapter .title').first().text().trim();
+    const workTitle = $('h2.title.heading').first().text().trim() || 'Untitled';
+    const title = chapterHeading || workTitle;
+
+    // Extract start notes separately from chapter prose.
+    const startNoteFragments: string[] = [];
+    if (selectedIndex === 0 || isSingle) {
+      const workStartNotes = $('.preface .notes.module:not(.end) .userstuff').first().html();
+      if (workStartNotes) startNoteFragments.push(workStartNotes);
+    }
+    const chapterStartNotes = $('#chapters .chapter .notes.module:not(.end) .userstuff')
+      .first()
+      .html();
+    if (chapterStartNotes) startNoteFragments.push(chapterStartNotes);
+
+    const sanitizedStartNotes = startNoteFragments
+      .map((fragment) => sanitizeHtml(fragment, { mediaProxyBase }))
+      .filter((fragment) => fragment.length > 0)
+      .join('\n');
+
+    // Extract end notes separately from chapter prose.
+    const endNoteFragments: string[] = [];
+    const chapterEndNotes = $('#chapters .chapter .end.notes.module .userstuff')
+      .first()
+      .html();
+    if (chapterEndNotes) endNoteFragments.push(chapterEndNotes);
+    const workEndNotes = $('.afterword .end.notes.module .userstuff, #work_endnotes .userstuff')
+      .first()
+      .html();
+    if (workEndNotes) endNoteFragments.push(workEndNotes);
+
+    const sanitizedEndNotes = endNoteFragments
+      .map((fragment) => sanitizeHtml(fragment, { mediaProxyBase }))
+      .filter((fragment) => fragment.length > 0)
+      .join('\n');
+
+    // Extract only the chapter prose container (never notes or summaries).
+    let proseHtml = '';
+    const chapterBodyCandidates = $('#chapters .chapter > .userstuff, #chapters > .userstuff');
+    if (chapterBodyCandidates.length > 0) {
+      proseHtml = chapterBodyCandidates.first().html() ?? '';
+    } else {
+      // Fallback: find any .userstuff inside #chapters that is not inside .notes or .summary.
+      $('#chapters .userstuff').each((_, el) => {
+        if (!proseHtml && $(el).closest('.notes, .summary').length === 0) {
+          proseHtml = $(el).html() ?? '';
+        }
+      });
+    }
+
+    const paragraphs = splitIntoParagraphs(proseHtml, { mediaProxyBase });
+    const kudos = parseCount($('dl.stats dd.kudos').first().text());
+    const commentCount = parseCount($('dl.stats dd.comments').first().text());
+
+    return {
+      id: chapterId,
+      workId: makeWorkId('ao3', workId),
+      source: 'ao3',
+      title,
+      index: selectedIndex,
+      ...(sanitizedStartNotes ? { startNotes: sanitizedStartNotes } : {}),
+      ...(sanitizedEndNotes ? { endNotes: sanitizedEndNotes } : {}),
+      paragraphs,
+      ...(prevChapterId ? { prevChapterId } : {}),
+      ...(nextChapterId ? { nextChapterId } : {}),
+      ...(kudos > 0 ? { votes: kudos } : {}),
+      ...(commentCount > 0 ? { commentCount } : {}),
+    };
+  }
+
+  private parseBlurbList($: cheerio.CheerioAPI): UnifiedWork[] {
+    const items: UnifiedWork[] = [];
+
+    $('ol.work.index.group > li.work.blurb, ol.index.group > li.work.blurb').each((_, el) => {
+      const card = $(el);
+      const idAttr = card.attr('id') ?? '';
+      const titleLink = card.find('h4.heading a[href*="/works/"]').first();
+      const href = titleLink.attr('href') ?? '';
+      const idMatch = /work_(\d+)/.exec(idAttr) ?? /\/works\/(\d+)/.exec(href);
+      const sourceId = idMatch?.[1];
+      if (!sourceId) return;
+
+      const title = titleLink.text().trim() || 'Untitled';
+      const authorLink = card.find('h4.heading a[rel="author"]').first();
+      const authorName = authorLink.text().trim() || 'Anonymous';
+      const authorHref = authorLink.attr('href') ?? '';
+      const authorId = /\/users\/([^/]+)/.exec(authorHref)?.[1] ?? authorName;
+
+      const fandoms = card
+        .find('h5.fandoms a.tag')
+        .map((__, tagEl) => $(tagEl).text().trim())
+        .get()
+        .filter(Boolean);
+      const warnings = card
+        .find('ul.tags li.warnings a.tag')
+        .map((__, tagEl) => $(tagEl).text().trim())
+        .get()
+        .filter(Boolean);
+      const relationships = card
+        .find('ul.tags li.relationships a.tag')
+        .map((__, tagEl) => $(tagEl).text().trim())
+        .get()
+        .filter(Boolean);
+      const characters = card
+        .find('ul.tags li.characters a.tag')
+        .map((__, tagEl) => $(tagEl).text().trim())
+        .get()
+        .filter(Boolean);
+      const freeform = card
+        .find('ul.tags li.freeforms a.tag')
+        .map((__, tagEl) => $(tagEl).text().trim())
+        .get()
+        .filter(Boolean);
+
+      const rating =
+        card.find('ul.required-tags span.rating').first().attr('title')?.trim() ||
+        card.find('ul.required-tags span.rating').first().text().trim() ||
+        undefined;
+
+      const isCompleteClass = card.find('ul.required-tags span.complete-yes').length > 0;
+      const isWipClass = card.find('ul.required-tags span.complete-no').length > 0;
+
+      const hits = parseCount(card.find('dl.stats dd.hits').first().text());
+      const kudos = parseCount(card.find('dl.stats dd.kudos').first().text());
+      const wordCount = parseCount(card.find('dl.stats dd.words').first().text());
+      const { parts, expectedParts } = parseChapterCounts(
+        card.find('dl.stats dd.chapters').first().text(),
+      );
+
+      const status = deriveStatus(
+        parts,
+        expectedParts,
+        isCompleteClass ? true : isWipClass ? false : undefined,
+      );
+
+      const summaryHtml = card.find('blockquote.userstuff.summary').first().html() ?? '';
+      const language = card.find('dl.stats dd.language').first().text().trim() || 'English';
+      const updatedAt = card.find('p.datetime').first().text().trim() || new Date().toISOString();
+
+      items.push({
+        id: makeWorkId('ao3', sourceId),
+        source: 'ao3',
+        sourceId,
+        title,
+        author: { name: authorName, id: authorId },
+        coverUrl: null,
+        summary: stripHtmlToText(summaryHtml),
+        status,
+        ...(rating ? { rating } : {}),
+        language,
+        stats: {
+          reads: hits,
+          votes: kudos,
+          parts,
+          expectedParts,
+          ...(wordCount > 0 ? { wordCount } : {}),
+        },
+        tags: {
+          ...(fandoms.length > 0 ? { fandoms } : {}),
+          ...(relationships.length > 0 ? { relationships } : {}),
+          ...(characters.length > 0 ? { characters } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
+          freeform,
+        },
+        chapters: [],
+        updatedAt,
+      });
+    });
+
+    return items;
+  }
+
+  async search(
+    query: SearchQuery,
+    _mediaProxyBase: string,
+    upstreamCookie?: string,
+  ): Promise<SearchResult> {
+    const page = Math.max(query.page ?? 1, 1);
+    const hasAdvancedFilters = Boolean(
+      query.ao3?.fandom ||
+        query.ao3?.includeTags?.length ||
+        query.ao3?.excludeTags?.length ||
+        query.ao3?.rating ||
+        query.ao3?.warnings?.length ||
+        query.ao3?.completedOnly ||
+        query.q?.trim() ||
+        (query.sort && query.sort !== 'relevance' && query.sort !== 'updated'),
+    );
+
+    let path: string;
+    if (query.tag?.trim() && !hasAdvancedFilters) {
+      const encodedTag = encodeAo3TagForPath(query.tag);
+      path = `/tags/${encodedTag}/works?page=${page}`;
+    } else {
+      const params = new URLSearchParams();
+      params.set('commit', 'Search');
+      params.set('page', String(page));
+
+      if (query.q?.trim()) {
+        params.set('work_search[query]', query.q.trim());
+      }
+      if (query.ao3?.fandom?.trim()) {
+        params.set('work_search[fandom_names]', query.ao3.fandom.trim());
+      }
+
+      // Generic tapped tags can be relationships, characters, warnings, or freeform —
+      // AO3's other_tag_names matches all tag categories, while includeTags targets freeform.
+      if (query.tag?.trim()) {
+        params.set('work_search[other_tag_names]', query.tag.trim());
+      }
+      if (query.ao3?.includeTags?.length) {
+        const freeform = query.ao3.includeTags.filter(Boolean);
+        if (freeform.length > 0) {
+          params.set('work_search[freeform_names]', freeform.join(','));
+        }
+      }
+      if (query.ao3?.excludeTags?.length) {
+        params.set('work_search[excluded_tag_names]', query.ao3.excludeTags.join(','));
+      }
+      if (query.ao3?.rating) {
+        params.set('work_search[rating_ids]', AO3_RATING_IDS[query.ao3.rating]);
+      }
+      if (query.ao3?.warnings?.length) {
+        for (const warning of query.ao3.warnings) {
+          params.append('work_search[archive_warning_ids][]', resolveAo3WarningId(warning));
+        }
+      }
+      if (query.ao3?.completedOnly) {
+        params.set('work_search[complete]', 'T');
+      }
+
+      const sortColumnMap: Partial<Record<NonNullable<SearchQuery['sort']>, string>> = {
+        votes: 'kudos_count',
+        hot: 'kudos_count',
+        reads: 'hits',
+        updated: 'revised_at',
+        new: 'created_at',
+        words: 'word_count',
+      };
+      const sortColumn = query.sort ? sortColumnMap[query.sort] : undefined;
+      if (sortColumn) {
+        params.set('work_search[sort_column]', sortColumn);
+        params.set('work_search[sort_direction]', 'desc');
+      }
+
+      path = `/works/search?${params.toString()}`;
+    }
+
+    const html = await this.fetchHtml(path, upstreamCookie);
+    const $ = cheerio.load(html);
+    const items = this.parseBlurbList($);
+    const hasMore = $('ol.pagination li.next a').length > 0;
+
+    return {
+      items,
+      page,
+      hasMore,
+    };
+  }
+
+  async discover(
+    mediaProxyBase: string,
+    upstreamCookie?: string,
+  ): Promise<DiscoverResponse> {
+    // Single polite AO3 request — never send parallel bursts.
+    const topKudos = await this.search(
+      { source: 'ao3', sort: 'votes', page: 1 },
+      mediaProxyBase,
+      upstreamCookie,
+    );
+
+    const completed = topKudos.items.filter((item) => item.status === 'completed');
+    const shelves = [
+      {
+        id: 'ao3-top-kudos',
+        title: 'Top Kudos on AO3',
+        source: 'ao3' as const,
+        items: topKudos.items,
+      },
+    ];
+
+    if (completed.length > 0) {
+      shelves.push({
+        id: 'ao3-completed',
+        title: 'Completed on AO3',
+        source: 'ao3' as const,
+        items: completed,
+      });
+    }
+
+    return {
+      featured: topKudos.items.slice(0, 3),
+      shelves,
+    };
+  }
+
+  async getComments(
+    workId: string,
+    chapterId: string,
+    mediaProxyBase: string,
+    upstreamCookie?: string,
+  ): Promise<UnifiedComment[]> {
+    const isSingle = chapterId === 'single' || chapterId === workId;
+    const path = isSingle
+      ? `/works/${encodeURIComponent(workId)}?show_comments=true&view_adult=true`
+      : `/works/${encodeURIComponent(workId)}/chapters/${encodeURIComponent(chapterId)}?show_comments=true&view_adult=true`;
+
+    const html = await this.fetchHtml(path, upstreamCookie);
+    const $ = cheerio.load(html);
+
+    const comments: UnifiedComment[] = [];
+    $('ol.thread li.comment').each((_, el) => {
+      const node = $(el);
+      const idAttr = node.attr('id') ?? '';
+      const id = idAttr.replace(/^comment_/, '') || `ao3-c-${comments.length + 1}`;
+
+      const bylineLink = node.find('h4.heading.byline a').first();
+      const authorName =
+        bylineLink.text().trim() ||
+        node.find('h4.heading.byline').first().text().replace(/\s+/g, ' ').trim() ||
+        'Guest';
+      const authorHref = bylineLink.attr('href') ?? '';
+      const authorId = /\/users\/([^/]+)/.exec(authorHref)?.[1] ?? authorName;
+
+      // Gracefully handle missing or default AO3 icons.
+      const rawIcon = normalizeAo3Url(node.find('.icon img').first().attr('src'));
+      const avatarUrl =
+        rawIcon && !/icon_user\.png$/i.test(rawIcon)
+          ? (rewriteMediaUrl(rawIcon, mediaProxyBase) ?? undefined)
+          : undefined;
+
+      const bodyHtml = node.find('blockquote.userstuff').first().html() ?? '';
+      const body = stripHtmlToText(bodyHtml);
+      if (!body) return;
+
+      const createdAt =
+        node.find('span.posted.datetime').first().text().replace(/\s+/g, ' ').trim() ||
+        new Date().toISOString();
+
+      comments.push({
+        id,
+        source: 'ao3',
+        author: avatarUrl
+          ? { name: authorName, id: authorId, avatarUrl }
+          : { name: authorName, id: authorId },
+        body,
+        createdAt,
+      });
+    });
+
+    return comments;
+  }
+}

@@ -1,0 +1,528 @@
+import {
+  isSponsoredItem,
+  makeWorkId,
+  rewriteMediaUrl,
+  splitIntoParagraphs,
+  stripHtmlToText,
+  type ChapterStub,
+  type DiscoverResponse,
+  type SearchQuery,
+  type SearchResult,
+  type UnifiedChapter,
+  type UnifiedComment,
+  type UnifiedWork,
+  type WorkStatus,
+} from '@wattpad2017/shared';
+import { UpstreamHttpError } from '../utils/errors.js';
+import type { FetchLike } from '../utils/rateLimiter.js';
+
+const WATTPAD_USER_AGENT =
+  'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+
+const STORY_FIELDS = [
+  'id',
+  'title',
+  'createDate',
+  'modifyDate',
+  'voteCount',
+  'readCount',
+  'commentCount',
+  'language(name)',
+  'user(name,username,avatar)',
+  'description',
+  'cover',
+  'completed',
+  'tags',
+  'mature',
+  'rating',
+  'isPaywalled',
+  'paid',
+  'sponsored',
+  'promoted',
+  'numParts',
+  'parts(id,title,wordCount,createDate,modifyDate,commentCount,isPaywalled,paid)',
+].join(',');
+
+const MAX_STORYTEXT_PAGES = 50;
+
+interface RawWattpadUser {
+  name?: unknown;
+  username?: unknown;
+  avatar?: unknown;
+}
+
+interface RawWattpadPart {
+  id?: unknown;
+  title?: unknown;
+  wordCount?: unknown;
+  createDate?: unknown;
+  modifyDate?: unknown;
+  commentCount?: unknown;
+  isPaywalled?: unknown;
+  paid?: unknown;
+}
+
+interface RawWattpadStory {
+  id?: unknown;
+  title?: unknown;
+  createDate?: unknown;
+  modifyDate?: unknown;
+  voteCount?: unknown;
+  readCount?: unknown;
+  commentCount?: unknown;
+  language?: unknown;
+  user?: RawWattpadUser;
+  description?: unknown;
+  cover?: unknown;
+  completed?: unknown;
+  tags?: unknown;
+  mature?: unknown;
+  rating?: unknown;
+  isPaywalled?: unknown;
+  paid?: unknown;
+  sponsored?: unknown;
+  promoted?: unknown;
+  isSponsored?: unknown;
+  numParts?: unknown;
+  parts?: unknown;
+}
+
+interface RawWattpadSearchResponse {
+  stories?: unknown;
+  nextUrl?: unknown;
+  total?: unknown;
+}
+
+interface RawWattpadComment {
+  id?: unknown;
+  body?: unknown;
+  text?: unknown;
+  created?: unknown;
+  createdAt?: unknown;
+  createDate?: unknown;
+  user?: RawWattpadUser;
+  replyCount?: unknown;
+}
+
+function asString(value: unknown, fallback = ''): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return fallback;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value.replace(/,/g, '').trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function asBool(value: unknown): boolean {
+  return value === true || value === 'true' || value === 1;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => asString(entry).trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function extractLanguage(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (value && typeof value === 'object' && 'name' in value) {
+    const name = asString((value as { name?: unknown }).name).trim();
+    if (name) return name;
+  }
+  return 'English';
+}
+
+function isRawSponsored(raw: RawWattpadStory): boolean {
+  const tags = asStringArray(raw.tags);
+  const title = asString(raw.title);
+  return isSponsoredItem({
+    isSponsored: asBool(raw.sponsored) || asBool(raw.isSponsored),
+    promoted: asBool(raw.promoted),
+    title,
+    tags,
+  });
+}
+
+function normalizeWork(raw: RawWattpadStory, mediaProxyBase: string): UnifiedWork | null {
+  if (isRawSponsored(raw)) return null;
+
+  const sourceId = asString(raw.id).trim();
+  if (!sourceId) return null;
+
+  const rawParts = Array.isArray(raw.parts) ? (raw.parts as RawWattpadPart[]) : [];
+  const chapters: ChapterStub[] = rawParts.map((part, index) => {
+    const stub: ChapterStub = {
+      id: asString(part.id),
+      title: asString(part.title, `Part ${index + 1}`),
+      index,
+    };
+    const wordCount = asNumber(part.wordCount, 0);
+    if (wordCount > 0) stub.wordCount = wordCount;
+    const publishedAt = asString(part.modifyDate || part.createDate).trim();
+    if (publishedAt) stub.publishedAt = publishedAt;
+    const commentCount = asNumber(part.commentCount, 0);
+    if (commentCount > 0) stub.commentCount = commentCount;
+    if (asBool(part.isPaywalled) || asBool(part.paid)) {
+      stub.isLocked = true;
+    }
+    return stub;
+  });
+
+  const user = raw.user ?? {};
+  const authorName = asString(user.name || user.username, 'Unknown');
+  const authorId = asString(user.username || user.name, 'unknown');
+  const avatarUrl = rewriteMediaUrl(asString(user.avatar) || null, mediaProxyBase) ?? undefined;
+  const coverUrl = rewriteMediaUrl(asString(raw.cover) || null, mediaProxyBase);
+
+  const status: WorkStatus =
+    typeof raw.completed === 'boolean'
+      ? raw.completed
+        ? 'completed'
+        : 'ongoing'
+      : 'unknown';
+
+  const partsCount = chapters.length > 0 ? chapters.length : asNumber(raw.numParts, 0);
+  const totalWordCount = chapters.reduce((sum, ch) => sum + (ch.wordCount ?? 0), 0);
+
+  const work: UnifiedWork = {
+    id: makeWorkId('wattpad', sourceId),
+    source: 'wattpad',
+    sourceId,
+    title: asString(raw.title, 'Untitled'),
+    author: avatarUrl ? { name: authorName, id: authorId, avatarUrl } : { name: authorName, id: authorId },
+    coverUrl,
+    summary: stripHtmlToText(asString(raw.description)),
+    status,
+    rating: asBool(raw.mature) ? 'Mature' : 'General',
+    language: extractLanguage(raw.language),
+    stats: {
+      reads: asNumber(raw.readCount, 0),
+      votes: asNumber(raw.voteCount, 0),
+      parts: partsCount,
+      ...(totalWordCount > 0 ? { wordCount: totalWordCount } : {}),
+    },
+    tags: {
+      freeform: asStringArray(raw.tags),
+    },
+    chapters,
+    updatedAt: asString(raw.modifyDate || raw.createDate, new Date().toISOString()),
+  };
+
+  if (asBool(raw.isPaywalled) || asBool(raw.paid)) {
+    work.isLocked = true;
+  }
+
+  return work;
+}
+
+export interface WattpadAdapterOptions {
+  fetchFn?: FetchLike;
+}
+
+export class WattpadAdapter {
+  private readonly fetchFn: FetchLike;
+
+  constructor(options: WattpadAdapterOptions = {}) {
+    this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  private async fetchJson<T>(url: string): Promise<T> {
+    const response = await this.fetchFn(url, {
+      headers: {
+        'User-Agent': WATTPAD_USER_AGENT,
+        Accept: 'application/json',
+      },
+    });
+
+    if (!response.ok) {
+      throw new UpstreamHttpError(
+        `Wattpad upstream error (${response.status})`,
+        response.status,
+      );
+    }
+
+    return (await response.json()) as T;
+  }
+
+  async getWork(storyId: string, mediaProxyBase: string): Promise<UnifiedWork> {
+    const url = `https://www.wattpad.com/api/v3/stories/${encodeURIComponent(storyId)}?fields=${encodeURIComponent(STORY_FIELDS)}`;
+    const raw = await this.fetchJson<RawWattpadStory>(url);
+    const work = normalizeWork(raw, mediaProxyBase);
+    if (!work) {
+      throw new UpstreamHttpError('Wattpad story unavailable', 404);
+    }
+    return work;
+  }
+
+  async getChapter(
+    workId: string,
+    chapterId: string,
+    mediaProxyBase: string,
+  ): Promise<UnifiedChapter> {
+    // Load story metadata so we have chapter title, index, prev/next pointers, and paid status.
+    let work: UnifiedWork | null = null;
+    try {
+      work = await this.getWork(workId, mediaProxyBase);
+    } catch {
+      // Proceed with direct part text fetch even if metadata lookup fails.
+    }
+
+    const chapterIndex = work
+      ? Math.max(0, work.chapters.findIndex((ch) => ch.id === chapterId))
+      : 0;
+    const stub = work?.chapters.find((ch) => ch.id === chapterId);
+    const prevChapterId =
+      work && chapterIndex > 0 ? work.chapters[chapterIndex - 1]?.id : undefined;
+    const nextChapterId =
+      work && chapterIndex + 1 < work.chapters.length
+        ? work.chapters[chapterIndex + 1]?.id
+        : undefined;
+
+    if (stub?.isLocked) {
+      return {
+        id: chapterId,
+        workId: makeWorkId('wattpad', workId),
+        source: 'wattpad',
+        title: stub.title,
+        index: chapterIndex,
+        paragraphs: [],
+        prevChapterId,
+        nextChapterId,
+        isLocked: true,
+        wordCount: stub.wordCount,
+        commentCount: stub.commentCount,
+      };
+    }
+
+    const htmlPages: string[] = [];
+    let previousPageText = '';
+
+    for (let page = 0; page < MAX_STORYTEXT_PAGES; page++) {
+      const textUrl = `https://www.wattpad.com/apiv2/?m=storytext&id=${encodeURIComponent(chapterId)}&page=${page}`;
+      const response = await this.fetchFn(textUrl, {
+        headers: {
+          'User-Agent': WATTPAD_USER_AGENT,
+          Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+        },
+      });
+
+      if (response.status === 402 || response.status === 403) {
+        return {
+          id: chapterId,
+          workId: makeWorkId('wattpad', workId),
+          source: 'wattpad',
+          title: stub?.title ?? `Part ${chapterIndex + 1}`,
+          index: chapterIndex,
+          paragraphs: [],
+          prevChapterId,
+          nextChapterId,
+          isLocked: true,
+        };
+      }
+
+      if (response.status === 404 && page > 0) {
+        break;
+      }
+
+      if (!response.ok) {
+        throw new UpstreamHttpError(
+          `Wattpad chapter text error (${response.status})`,
+          response.status,
+        );
+      }
+
+      const rawBody = (await response.text()).trim();
+      if (!rawBody) break;
+
+      let pageHtml = rawBody;
+      if (rawBody.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(rawBody) as { text?: unknown };
+          pageHtml = asString(parsed.text).trim();
+        } catch {
+          // Treat as raw HTML if not valid JSON.
+        }
+      }
+
+      if (!pageHtml || pageHtml === previousPageText) {
+        break;
+      }
+
+      htmlPages.push(pageHtml);
+      previousPageText = pageHtml;
+    }
+
+    const combinedHtml = htmlPages.join('\n');
+    const paragraphs = splitIntoParagraphs(combinedHtml, { mediaProxyBase });
+
+    return {
+      id: chapterId,
+      workId: makeWorkId('wattpad', workId),
+      source: 'wattpad',
+      title: stub?.title ?? `Part ${chapterIndex + 1}`,
+      index: chapterIndex,
+      paragraphs,
+      prevChapterId,
+      nextChapterId,
+      wordCount: stub?.wordCount,
+      commentCount: stub?.commentCount,
+    };
+  }
+
+  async search(query: SearchQuery, mediaProxyBase: string): Promise<SearchResult> {
+    const limit = Math.min(Math.max(query.limit ?? 20, 1), 40);
+    const page = Math.max(query.page ?? 1, 1);
+    const offset = (page - 1) * limit;
+
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      fields: `stories(${STORY_FIELDS}),nextUrl,total`,
+    });
+
+    if (query.q?.trim()) {
+      params.set('query', query.q.trim());
+    }
+    if (query.tag?.trim()) {
+      params.set('tag', query.tag.trim());
+    }
+
+    switch (query.sort) {
+      case 'new':
+      case 'updated':
+        params.set('filter', 'new');
+        break;
+      case 'votes':
+        params.set('filter', 'hot');
+        params.set('order', 'votes');
+        break;
+      case 'reads':
+        params.set('filter', 'hot');
+        params.set('order', 'reads');
+        break;
+      case 'hot':
+      default:
+        params.set('filter', 'hot');
+        break;
+    }
+
+    const url = `https://api.wattpad.com/v4/stories?${params.toString()}`;
+    const data = await this.fetchJson<RawWattpadSearchResponse>(url);
+    const rawStories = Array.isArray(data.stories)
+      ? (data.stories as RawWattpadStory[])
+      : [];
+
+    const items = rawStories
+      .map((story) => normalizeWork(story, mediaProxyBase))
+      .filter((work): work is UnifiedWork => work !== null);
+
+    const hasMore = Boolean(asString(data.nextUrl)) || rawStories.length >= limit;
+    const total = asNumber(data.total, 0);
+
+    return {
+      items,
+      page,
+      hasMore,
+      ...(total > 0 ? { total } : {}),
+    };
+  }
+
+  async discover(mediaProxyBase: string): Promise<DiscoverResponse> {
+    const hotResult = await this.search(
+      { source: 'wattpad', sort: 'hot', limit: 20, page: 1 },
+      mediaProxyBase,
+    );
+
+    const featured = hotResult.items.slice(0, 5);
+    const completed = hotResult.items.filter((item) => item.status === 'completed');
+
+    const shelves = [
+      {
+        id: 'wp-hot',
+        title: 'Hot on Wattpad',
+        source: 'wattpad' as const,
+        items: hotResult.items,
+      },
+    ];
+
+    if (completed.length > 0) {
+      shelves.push({
+        id: 'wp-completed',
+        title: 'Completed on Wattpad',
+        source: 'wattpad' as const,
+        items: completed,
+      });
+    }
+
+    return { featured, shelves };
+  }
+
+  async getComments(
+    _workId: string,
+    chapterId: string,
+    mediaProxyBase: string,
+    paragraphId?: string,
+  ): Promise<UnifiedComment[]> {
+    const url = paragraphId
+      ? `https://www.wattpad.com/v5/comments/namespaces/parts/resources/${encodeURIComponent(chapterId)}/comments?paragraphId=${encodeURIComponent(paragraphId)}&limit=30`
+      : `https://www.wattpad.com/api/v3/story_parts/${encodeURIComponent(chapterId)}/comments?limit=30`;
+
+    try {
+      const response = await this.fetchFn(url, {
+        headers: {
+          'User-Agent': WATTPAD_USER_AGENT,
+          Accept: 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        return [];
+      }
+
+      const data = (await response.json()) as { comments?: unknown };
+      const rawComments = Array.isArray(data.comments)
+        ? (data.comments as RawWattpadComment[])
+        : [];
+
+      return rawComments
+        .map((comment): UnifiedComment | null => {
+          const id = asString(comment.id).trim();
+          const body = stripHtmlToText(asString(comment.body || comment.text));
+          if (!id || !body) return null;
+
+          const user = comment.user ?? {};
+          const authorName = asString(user.name || user.username, 'Reader');
+          const authorId = asString(user.username || user.name, 'reader');
+          const avatarUrl =
+            rewriteMediaUrl(asString(user.avatar) || null, mediaProxyBase) ?? undefined;
+
+          return {
+            id,
+            source: 'wattpad',
+            author: avatarUrl
+              ? { name: authorName, id: authorId, avatarUrl }
+              : { name: authorName, id: authorId },
+            body,
+            createdAt: asString(
+              comment.createdAt || comment.created || comment.createDate,
+              new Date().toISOString(),
+            ),
+            ...(paragraphId ? { paragraphId } : {}),
+            ...(asNumber(comment.replyCount, 0) > 0
+              ? { replyCount: asNumber(comment.replyCount, 0) }
+              : {}),
+          };
+        })
+        .filter((item): item is UnifiedComment => item !== null);
+    } catch {
+      return [];
+    }
+  }
+}
