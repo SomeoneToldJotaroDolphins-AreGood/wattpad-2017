@@ -54,7 +54,7 @@ if [ ! -d .git ]; then
 fi
 # Identity fallback so the commit never fails on a fresh machine.
 git config user.name  >/dev/null 2>&1 || git config user.name  "$(gh api user --jq .login)"
-git config user.email >/dev/null 2>&1 || git config user.email "$(gh api user --jq '.id + "+" + .login')@users.noreply.github.com"
+git config user.email >/dev/null 2>&1 || git config user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
 
 # Safety: never commit real secrets (.gitignore covers .env*, node_modules, build outputs).
 if git ls-files --others --exclude-standard | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example'; then
