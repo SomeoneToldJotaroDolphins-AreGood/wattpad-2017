@@ -14,10 +14,44 @@ VERSION="$(node -p "require('./apps/mobile/app.json').expo.version")"
 TAG="v$VERSION"
 
 # --- preflight -------------------------------------------------------------
-for cmd in node pnpm gh git java; do
+for cmd in node pnpm gh git curl; do
   command -v "$cmd" >/dev/null || { echo "ERROR: '$cmd' not found in PATH" >&2; exit 1; }
 done
 gh auth status >/dev/null 2>&1 || { echo "ERROR: run 'gh auth login' first" >&2; exit 1; }
+
+# --- JDK (need full JDK with javac, not a headless JRE) ---------------------
+find_jdk() {
+  local d
+  if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+    echo "$JAVA_HOME"; return
+  fi
+  if command -v javac >/dev/null 2>&1; then
+    dirname "$(dirname "$(readlink -f "$(command -v javac)")")"; return
+  fi
+  for d in "$HOME/.local/jdk-21" /usr/lib/jvm/java-21-* /usr/lib/jvm/java-17-* /usr/lib/jvm/*; do
+    if [ -x "$d/bin/javac" ]; then
+      echo "$d"; return
+    fi
+  done
+}
+
+JDK_HOME="$(find_jdk || true)"
+if [ -z "$JDK_HOME" ]; then
+  JDK_HOME="$HOME/.local/jdk-21"
+  echo "==> Full JDK (javac) missing, installing Temurin JDK 21 in $JDK_HOME"
+  ARCH="$(uname -m)"
+  case "$ARCH" in
+    x86_64) ARCH=x64 ;;
+    aarch64) ARCH=aarch64 ;;
+    *) echo "ERROR: unsupported arch '$ARCH' for auto-JDK; install JDK 17 or 21 with javac" >&2; exit 1 ;;
+  esac
+  rm -rf "$JDK_HOME" && mkdir -p "$JDK_HOME"
+  curl -fL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/${ARCH}/jdk/hotspot/normal/eclipse" -o /tmp/jdk21.tar.gz
+  tar -xzf /tmp/jdk21.tar.gz -C "$JDK_HOME" --strip-components=1
+  rm -f /tmp/jdk21.tar.gz
+fi
+export JAVA_HOME="$JDK_HOME"
+export PATH="$JAVA_HOME/bin:$PATH"
 
 # --- Android SDK (auto-install cmdline-tools if missing) --------------------
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
@@ -43,7 +77,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   pnpm --filter @wattpad2017/shared build
 
   echo "==> gradlew assembleRelease (release is signed with the debug keystore — sideload only)"
-  (cd apps/mobile/android && ./gradlew assembleRelease)
+  (cd apps/mobile/android && ./gradlew assembleRelease -Dorg.gradle.java.home="$JAVA_HOME")
 fi
 [ -f "$APK" ] || { echo "ERROR: APK not found at $APK" >&2; exit 1; }
 echo "==> APK ready: $APK ($(du -h "$APK" | cut -f1))"
