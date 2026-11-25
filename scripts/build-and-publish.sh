@@ -55,8 +55,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 # --- Android SDK (auto-install cmdline-tools if missing) --------------------
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
-if [ ! -d "$SDK/platforms/android-36" ]; then
-  echo "==> Android SDK platform 36 missing, setting up in $SDK"
+if { [ ! -d "$SDK/platforms/android-37.0" ] && [ ! -d "$SDK/platforms/android-37" ]; } || [ ! -d "$SDK/build-tools/37.0.0" ]; then
+  echo "==> Android SDK platform 37 / build-tools 37.0.0 missing, setting up in $SDK"
   if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
     mkdir -p "$SDK/cmdline-tools"
     ZIP_URL="https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
@@ -66,7 +66,7 @@ if [ ! -d "$SDK/platforms/android-36" ]; then
     rm /tmp/cmdline-tools.zip
   fi
   yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-  "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+  "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
 fi
 export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
 
