@@ -70,29 +70,50 @@ export function StoryCarousel({
     <View style={styles.wrapper}>
       <View style={styles.section}>
         <View style={styles.headerRow}>
-          <Pressable
-            style={styles.headerTitleCol}
-            onPress={onActionPress}
-            disabled={!onActionPress}
-          >
-            <View style={styles.titleRow}>
-              <Text style={styles.title} numberOfLines={1}>
-                {title}
-              </Text>
-              <ChevronRight size={17} color={TOKENS.colors.textSecondary} />
+          {onActionPress ? (
+            <Pressable
+              style={styles.headerTitleCol}
+              onPress={onActionPress}
+              accessibilityRole="button"
+              accessibilityLabel={`${title}, view all`}
+            >
+              <View style={styles.titleRow}>
+                <Text style={styles.title} numberOfLines={1}>
+                  {title}
+                </Text>
+                <ChevronRight size={17} color={TOKENS.colors.textSecondary} />
+              </View>
+              {subtitle ? (
+                <Text style={styles.headerSubhead} numberOfLines={1}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </Pressable>
+          ) : (
+            <View style={styles.headerTitleCol}>
+              <View style={styles.titleRow}>
+                <Text
+                  style={styles.title}
+                  numberOfLines={1}
+                  accessibilityRole="header"
+                >
+                  {title}
+                </Text>
+              </View>
+              {subtitle ? (
+                <Text style={styles.headerSubhead} numberOfLines={1}>
+                  {subtitle}
+                </Text>
+              ) : null}
             </View>
-            {subtitle ? (
-              <Text style={styles.headerSubhead} numberOfLines={1}>
-                {subtitle}
-              </Text>
-            ) : null}
-          </Pressable>
+          )}
 
           {actionLabel && onActionPress ? (
             <Pressable
               onPress={onActionPress}
               hitSlop={8}
               accessibilityRole="button"
+              accessibilityLabel={actionLabel}
             >
               <Text style={styles.actionText}>{actionLabel}</Text>
             </Pressable>
@@ -113,6 +134,11 @@ export function StoryCarousel({
             />
           )}
           renderItem={({ item }) => {
+            const cardA11yLabel = `${item.work.title} by ${item.work.author.name}${item.subtitle ? `, ${item.subtitle}` : ""}`;
+            const cardA11yHint = showProgress
+              ? "Opens reader"
+              : "Opens story details";
+
             if (variant === "compact") {
               return (
                 <Pressable
@@ -122,7 +148,8 @@ export function StoryCarousel({
                     onLongPressItem ? () => onLongPressItem(item) : undefined
                   }
                   accessibilityRole="button"
-                  accessibilityLabel={item.work.title}
+                  accessibilityLabel={cardA11yLabel}
+                  accessibilityHint={cardA11yHint}
                 >
                   <BookCoverCard
                     work={item.work}
@@ -171,7 +198,8 @@ export function StoryCarousel({
                   onLongPressItem ? () => onLongPressItem(item) : undefined
                 }
                 accessibilityRole="button"
-                accessibilityLabel={item.work.title}
+                accessibilityLabel={cardA11yLabel}
+                accessibilityHint={cardA11yHint}
               >
                 <BookCoverCard
                   work={item.work}

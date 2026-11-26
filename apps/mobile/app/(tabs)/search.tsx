@@ -30,9 +30,13 @@ import {
 } from "../../src/components/Ao3FilterSheet";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import { StatRow } from "../../src/components/StatRow";
+import {
+  TopSubTabBar,
+  type SubTabItem,
+} from "../../src/components/TopSubTabBar";
 import { TOKENS } from "../../src/theme/tokens";
 
-const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
+const SOURCE_TABS: readonly SubTabItem<SourceFilter>[] = [
   { key: "all", label: "ALL" },
   { key: "wattpad", label: "WATTPAD" },
   { key: "ao3", label: "AO3" },
@@ -51,6 +55,21 @@ const QUICK_TAGS = [
 function parseSourceFilter(raw: string | undefined): SourceFilter {
   if (raw === "wattpad" || raw === "ao3" || raw === "all") return raw;
   return "all";
+}
+
+function parseSearchSort(raw: string | undefined): SearchSort | undefined {
+  if (
+    raw === "relevance" ||
+    raw === "hot" ||
+    raw === "votes" ||
+    raw === "reads" ||
+    raw === "updated" ||
+    raw === "words" ||
+    raw === "new"
+  ) {
+    return raw;
+  }
+  return undefined;
 }
 
 function getPreviewTags(work: UnifiedWork): string[] {
@@ -103,6 +122,7 @@ export default function SearchScreen() {
     tag?: string;
     fandom?: string;
     source?: string;
+    sort?: string;
   }>();
 
   const [inputText, setInputText] = useState("");
@@ -225,7 +245,7 @@ export default function SearchScreen() {
     [],
   );
 
-  // Sync incoming navigation params (from Home Browse tiles or Story Detail tags).
+  // Sync incoming navigation params (from Home Browse/Shelves or Story Detail tags).
   useEffect(() => {
     const qParam = typeof params.q === "string" ? params.q.trim() : "";
     const tagParam = typeof params.tag === "string" ? params.tag.trim() : "";
@@ -233,16 +253,21 @@ export default function SearchScreen() {
       typeof params.fandom === "string" ? params.fandom.trim() : "";
     const sourceParam =
       typeof params.source === "string" ? params.source : undefined;
+    const sortParam =
+      typeof params.sort === "string" ? parseSearchSort(params.sort) : undefined;
 
-    const key = `${qParam}|${tagParam}|${fandomParam}|${sourceParam ?? ""}`;
-    if (key === "|||" || key === lastParamsKeyRef.current) return;
+    const key = `${qParam}|${tagParam}|${fandomParam}|${sourceParam ?? ""}|${sortParam ?? ""}`;
+    if (key === "||||" || key === lastParamsKeyRef.current) return;
     lastParamsKeyRef.current = key;
 
     const nextSource = fandomParam
       ? "ao3"
       : parseSourceFilter(sourceParam);
     const nextAo3: Ao3Filters = fandomParam ? { fandom: fandomParam } : {};
-    const nextSort: SearchSort = nextSource === "ao3" ? "votes" : "relevance";
+    const defaultSort: SearchSort = nextSource === "ao3" ? "votes" : "relevance";
+    const nextSort: SearchSort = sortParam
+      ? coerceSortForSource(sortParam, nextSource)
+      : defaultSort;
 
     setInputText(qParam);
     setSubmittedQuery(qParam);
@@ -251,16 +276,28 @@ export default function SearchScreen() {
     setAo3Filters(nextAo3);
     setSort(nextSort);
 
-    void runSearch({
-      q: qParam,
-      tag: tagParam,
-      source: nextSource,
-      sort: nextSort,
-      ao3: nextAo3,
-      targetPage: 1,
-      append: false,
-    });
-  }, [params.q, params.tag, params.fandom, params.source, runSearch]);
+    if (qParam || tagParam || fandomParam) {
+      void runSearch({
+        q: qParam,
+        tag: tagParam,
+        source: nextSource,
+        sort: nextSort,
+        ao3: nextAo3,
+        targetPage: 1,
+        append: false,
+      });
+    } else {
+      abortRef.current?.abort();
+      setLoading(false);
+      setLoadingMore(false);
+      setResults([]);
+      setWarnings([]);
+      setHasMore(false);
+      setErrorMsg(null);
+      setLoadMoreError(null);
+      setHasSearched(false);
+    }
+  }, [params.q, params.tag, params.fandom, params.source, params.sort, runSearch]);
 
   useEffect(() => {
     return () => {
@@ -413,6 +450,8 @@ export default function SearchScreen() {
     return (
       <Pressable
         style={({ pressed }) => [styles.resultRow, pressed && styles.rowPressed]}
+        accessibilityRole="button"
+        accessibilityLabel={`${item.title} by ${item.author.name}`}
         onPress={() =>
           router.push({
             pathname: "/story/[id]",
@@ -468,9 +507,10 @@ export default function SearchScreen() {
           <TextInput
             value={inputText}
             onChangeText={setInputText}
-            placeholder="Search stories, authors, fandoms..."
+            placeholder="Search stories, authors, tags..."
             placeholderTextColor={TOKENS.colors.textMuted}
             style={styles.searchInput}
+            accessibilityLabel="Search stories, authors, and tags"
             returnKeyType="search"
             onSubmitEditing={handleSubmit}
             autoCorrect={false}
@@ -479,6 +519,8 @@ export default function SearchScreen() {
             <Pressable
               onPress={handleClearInput}
               hitSlop={8}
+              style={styles.clearInputBtn}
+              accessibilityRole="button"
               accessibilityLabel="Clear search query"
             >
               <X size={16} color={TOKENS.colors.textMuted} />
@@ -493,6 +535,7 @@ export default function SearchScreen() {
               styles.filterBtnHighlight,
           ]}
           onPress={() => setFilterSheetOpen(true)}
+          accessibilityRole="button"
           accessibilityLabel="Open AO3 advanced filters"
         >
           <SlidersHorizontal size={18} color="#FFFFFF" />
@@ -505,28 +548,11 @@ export default function SearchScreen() {
       </View>
 
       {/* Source selector strip (2017 uppercase underlined tabs) */}
-      <View style={styles.sourceStrip}>
-        {SOURCE_TABS.map((tab) => {
-          const active = source === tab.key;
-          return (
-            <Pressable
-              key={tab.key}
-              style={styles.sourceTab}
-              onPress={() => handleSourceChange(tab.key)}
-            >
-              <Text
-                style={[
-                  styles.sourceTabLabel,
-                  active && styles.sourceTabLabelActive,
-                ]}
-              >
-                {tab.label}
-              </Text>
-              {active ? <View style={styles.sourceIndicator} /> : null}
-            </Pressable>
-          );
-        })}
-      </View>
+      <TopSubTabBar
+        tabs={SOURCE_TABS}
+        activeKey={source}
+        onChange={handleSourceChange}
+      />
 
       {/* Compact sort & active filter chips strip */}
       <View style={styles.sortBar}>
@@ -536,7 +562,12 @@ export default function SearchScreen() {
           contentContainerStyle={styles.sortScroll}
         >
           {activeTag ? (
-            <Pressable style={styles.activeChip} onPress={handleClearTag}>
+            <Pressable
+              style={styles.activeChip}
+              onPress={handleClearTag}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove tag filter ${activeTag}`}
+            >
               <Text style={styles.activeChipText}>#{activeTag}</Text>
               <X size={11} color="#FFFFFF" />
             </Pressable>
@@ -545,6 +576,8 @@ export default function SearchScreen() {
             <Pressable
               style={styles.activeAo3Chip}
               onPress={() => setFilterSheetOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel={`Edit fandom filter: ${ao3Filters.fandom}`}
             >
               <Text style={styles.activeChipText} numberOfLines={1}>
                 Fandom: {ao3Filters.fandom}
@@ -555,6 +588,8 @@ export default function SearchScreen() {
             <Pressable
               style={styles.activeAo3Chip}
               onPress={() => setFilterSheetOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Edit completed works filter"
             >
               <Text style={styles.activeChipText}>Completed</Text>
             </Pressable>
@@ -566,6 +601,10 @@ export default function SearchScreen() {
               <Pressable
                 key={opt.key}
                 style={[styles.sortChip, active && styles.sortChipActive]}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`Sort by ${opt.label}`}
                 onPress={() => handleSortChange(opt.key)}
               >
                 <Text
@@ -609,12 +648,17 @@ export default function SearchScreen() {
           contentContainerStyle={styles.emptySearchContent}
           keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.quickHeading}>POPULAR TAGS</Text>
+          <Text style={styles.quickHeading} accessibilityRole="header">
+            POPULAR TAGS
+          </Text>
           <View style={styles.quickWrap}>
             {QUICK_TAGS.map((tag) => (
               <Pressable
                 key={tag}
                 style={styles.quickChip}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={`Search tag ${tag}`}
                 onPress={() => handleQuickTag(tag)}
               >
                 <Text style={styles.quickChipText}>#{tag}</Text>
@@ -631,6 +675,7 @@ export default function SearchScreen() {
             </Text>
             <Pressable
               style={styles.secondaryBtn}
+              accessibilityRole="button"
               onPress={() => {
                 setSource("ao3");
                 setFilterSheetOpen(true);
@@ -666,6 +711,7 @@ export default function SearchScreen() {
                   style={styles.loadMoreBtn}
                   onPress={handleLoadMore}
                   disabled={loadingMore}
+                  accessibilityRole="button"
                 >
                   {loadingMore ? (
                     <ActivityIndicator
@@ -716,7 +762,7 @@ const styles = StyleSheet.create({
   },
   inputBox: {
     flex: 1,
-    height: 38,
+    minHeight: 44,
     backgroundColor: "#FFFFFF",
     borderRadius: TOKENS.radius.button,
     paddingHorizontal: 10,
@@ -727,21 +773,29 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     fontSize: 14,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
-    paddingVertical: 0,
+    paddingVertical: 6,
+  },
+  clearInputBtn: {
+    minWidth: 36,
+    minHeight: 36,
+    alignItems: "center",
+    justifyContent: "center",
   },
   filterBtn: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
     borderRadius: TOKENS.radius.button,
-    backgroundColor: "rgba(0,0,0,0.16)",
+    backgroundColor: "rgba(0,0,0,0.26)",
     alignItems: "center",
     justifyContent: "center",
   },
   filterBtnHighlight: {
-    backgroundColor: TOKENS.colors.brandOrangePressed,
+    backgroundColor: TOKENS.colors.brandOrangeDeep,
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.5)",
+    borderColor: "rgba(255,255,255,0.65)",
   },
   filterCountBadge: {
     position: "absolute",
@@ -758,35 +812,7 @@ const styles = StyleSheet.create({
   filterCountText: {
     fontSize: 9,
     fontWeight: "700",
-    color: TOKENS.colors.brandOrange,
-  },
-  sourceStrip: {
-    flexDirection: "row",
-    height: 40,
-    backgroundColor: TOKENS.colors.bgPrimary,
-    borderBottomWidth: 1,
-    borderBottomColor: TOKENS.colors.borderHairline,
-  },
-  sourceTab: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    position: "relative",
-  },
-  sourceTabLabel: {
-    ...TOKENS.typography.subTabLabel,
-    color: TOKENS.colors.textSubTabInactive,
-  },
-  sourceTabLabelActive: {
-    color: TOKENS.colors.textPrimary,
-  },
-  sourceIndicator: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 3,
-    backgroundColor: TOKENS.colors.completedTeal,
+    color: TOKENS.colors.brandOrangeLink,
   },
   sortBar: {
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
@@ -794,18 +820,21 @@ const styles = StyleSheet.create({
     borderBottomColor: TOKENS.colors.borderHairline,
   },
   sortScroll: {
-    paddingHorizontal: 12,
+    paddingLeft: 12,
+    paddingRight: 20,
     paddingVertical: 8,
-    gap: 6,
+    gap: 8,
     alignItems: "center",
   },
   sortChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    minHeight: 36,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: TOKENS.radius.chip,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     backgroundColor: "#FFFFFF",
+    justifyContent: "center",
   },
   sortChipActive: {
     borderColor: TOKENS.colors.completedTeal,
@@ -822,17 +851,21 @@ const styles = StyleSheet.create({
   activeChip: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: TOKENS.radius.chip,
     backgroundColor: TOKENS.colors.brandOrange,
   },
   activeAo3Chip: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: TOKENS.radius.chip,
     backgroundColor: TOKENS.colors.ao3Crimson,
+    justifyContent: "center",
     maxWidth: 180,
   },
   activeChipText: {
@@ -871,10 +904,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   quickChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.bgChip,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderHairline,
+    justifyContent: "center",
   },
   quickChipText: {
     fontSize: 13,
@@ -996,12 +1033,14 @@ const styles = StyleSheet.create({
   },
   secondaryBtn: {
     alignSelf: "flex-start",
+    minHeight: 42,
     borderWidth: 1,
-    borderColor: TOKENS.colors.borderHairline,
+    borderColor: TOKENS.colors.borderButton,
     backgroundColor: "#FFFFFF",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: TOKENS.radius.button,
+    justifyContent: "center",
   },
   secondaryBtnText: {
     fontSize: 11,
@@ -1023,19 +1062,19 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   loadMoreBtn: {
-    height: 40,
+    minHeight: 44,
     minWidth: 180,
     paddingHorizontal: 20,
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
-    borderColor: TOKENS.colors.brandOrange,
+    borderColor: TOKENS.colors.brandOrangeLink,
     alignItems: "center",
     justifyContent: "center",
   },
   loadMoreText: {
     fontSize: 12,
     fontWeight: "700",
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
     letterSpacing: 0.5,
   },
   endText: {

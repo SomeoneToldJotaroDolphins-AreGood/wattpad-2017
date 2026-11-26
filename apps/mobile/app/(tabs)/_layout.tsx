@@ -88,7 +88,8 @@ export default function TabsLayout() {
         name="updates"
         options={{
           title: "Updates",
-          tabBarAccessibilityLabel: "Updates",
+          tabBarAccessibilityLabel:
+            unreadUpdates > 0 ? `Updates, ${unreadUpdates} unread` : "Updates",
           tabBarIcon: ({ color }) => (
             <View style={styles.badgeAnchor}>
               <NavUpdatesIcon size={23} color={color} />

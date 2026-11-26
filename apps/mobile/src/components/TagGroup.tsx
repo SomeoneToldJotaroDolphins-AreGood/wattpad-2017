@@ -179,6 +179,7 @@ function TagChip({
     <Pressable
       style={({ pressed }) => [chipStyle, pressed && styles.chipPressed]}
       onPress={() => onPress(label, kind)}
+      hitSlop={4}
       accessibilityRole="button"
       accessibilityLabel={`Search tag ${label}`}
     >
@@ -212,8 +213,10 @@ const styles = StyleSheet.create({
   chip: {
     backgroundColor: TOKENS.colors.bgChip,
     borderRadius: TOKENS.radius.button,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    justifyContent: "center",
     maxWidth: "100%",
   },
   chipFandom: {
@@ -241,7 +244,9 @@ const styles = StyleSheet.create({
   },
   toggleBtn: {
     alignSelf: "flex-start",
-    paddingVertical: 2,
+    minHeight: 36,
+    justifyContent: "center",
+    paddingVertical: 4,
   },
   toggleText: {
     fontSize: 12,

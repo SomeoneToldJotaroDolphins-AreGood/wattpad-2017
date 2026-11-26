@@ -157,6 +157,8 @@ export function Ao3FilterSheet({
             <Pressable
               onPress={onClose}
               hitSlop={10}
+              style={styles.closeBtn}
+              accessibilityRole="button"
               accessibilityLabel="Close AO3 filters"
             >
               <X size={20} color={TOKENS.colors.textPrimary} />
@@ -216,6 +218,9 @@ export function Ao3FilterSheet({
                         styles.optionChip,
                         active && styles.optionChipActive,
                       ]}
+                      hitSlop={4}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
                       onPress={() => setSelectedSort(opt.value)}
                     >
                       <Text
@@ -244,6 +249,9 @@ export function Ao3FilterSheet({
                         styles.optionChip,
                         active && styles.optionChipActive,
                       ]}
+                      hitSlop={4}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
                       onPress={() => setRating(opt.value)}
                     >
                       <Text
@@ -272,6 +280,9 @@ export function Ao3FilterSheet({
                         styles.optionChip,
                         active && styles.optionChipActive,
                       ]}
+                      hitSlop={4}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
                       onPress={() => toggleWarning(opt.value)}
                     >
                       <Text
@@ -306,10 +317,18 @@ export function Ao3FilterSheet({
           </ScrollView>
 
           <View style={styles.footer}>
-            <Pressable style={styles.resetBtn} onPress={handleReset}>
+            <Pressable
+              style={styles.resetBtn}
+              onPress={handleReset}
+              accessibilityRole="button"
+            >
               <Text style={styles.resetBtnText}>RESET</Text>
             </Pressable>
-            <Pressable style={styles.applyBtn} onPress={handleApply}>
+            <Pressable
+              style={styles.applyBtn}
+              onPress={handleApply}
+              accessibilityRole="button"
+            >
               <Text style={styles.applyBtnText}>APPLY FILTERS</Text>
             </Pressable>
           </View>
@@ -376,6 +395,12 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: TOKENS.colors.textPrimary,
   },
+  closeBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   body: {
     maxHeight: 460,
   },
@@ -393,12 +418,15 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   input: {
-    height: 38,
+    minHeight: 42,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     borderRadius: TOKENS.radius.button,
     paddingHorizontal: 10,
+    paddingVertical: 6,
     fontSize: 13,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
@@ -408,12 +436,14 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   optionChip: {
+    minHeight: 36,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     backgroundColor: TOKENS.colors.bgPrimary,
+    justifyContent: "center",
   },
   optionChipActive: {
     borderColor: TOKENS.colors.completedTeal,
@@ -462,7 +492,7 @@ const styles = StyleSheet.create({
     borderTopColor: TOKENS.colors.borderHairline,
   },
   resetBtn: {
-    height: 42,
+    minHeight: 44,
     paddingHorizontal: 16,
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
@@ -478,7 +508,7 @@ const styles = StyleSheet.create({
   },
   applyBtn: {
     flex: 1,
-    height: 42,
+    minHeight: 44,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.brandOrange,
     alignItems: "center",

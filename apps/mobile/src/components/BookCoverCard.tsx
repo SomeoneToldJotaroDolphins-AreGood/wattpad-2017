@@ -47,9 +47,11 @@ const SERIF_FONT = Platform.select({
 function GeneratedCoverCard({
   work,
   compact,
+  decorative = false,
 }: {
   work: UnifiedWork;
   compact: boolean;
+  decorative?: boolean;
 }) {
   const isAo3 = work.source === "ao3";
   const palette = isAo3
@@ -70,6 +72,8 @@ function GeneratedCoverCard({
         styles.generatedRoot,
         { backgroundColor: palette.background },
       ]}
+      accessibilityElementsHidden={decorative}
+      importantForAccessibility={decorative ? "no-hide-descendants" : "auto"}
     >
       <View
         style={[
@@ -176,6 +180,7 @@ export function BookCoverCard({
   const shouldRenderBar = showProgressBar || clampedProgress > 0;
   const renderOverlayBar = shouldRenderBar && progressPlacement === "overlay";
   const renderBelowBar = shouldRenderBar && progressPlacement === "below";
+  const isDecorative = !onPress && !onLongPress;
 
   const content = (
     <View style={[width !== undefined ? { width } : styles.fullWidth, style]}>
@@ -194,12 +199,22 @@ export function BookCoverCard({
             }}
           />
         ) : (
-          <GeneratedCoverCard work={work} compact={compact} />
+          <GeneratedCoverCard
+            work={work}
+            compact={compact}
+            decorative={isDecorative}
+          />
         )}
 
         {/* Subtle AO3 corner badge (16px tall, #990000) */}
         {work.source === "ao3" ? (
-          <View style={[styles.ao3Pill, compact && styles.ao3PillCompact]}>
+          <View
+            style={[styles.ao3Pill, compact && styles.ao3PillCompact]}
+            accessibilityElementsHidden={isDecorative}
+            importantForAccessibility={
+              isDecorative ? "no-hide-descendants" : "auto"
+            }
+          >
             <Text style={[styles.ao3PillText, compact && styles.ao3PillTextCompact]}>
               AO3
             </Text>
@@ -207,7 +222,9 @@ export function BookCoverCard({
         ) : null}
 
         {/* Top-left 8px red notification dot when Updates detects unread chapters */}
-        {hasUnreadUpdate ? <View style={styles.unreadDot} /> : null}
+        {hasUnreadUpdate ? (
+          <View style={styles.unreadDot} importantForAccessibility="no" />
+        ) : null}
 
         {/* Crisp 16px circular offline checkmark */}
         {isDownloaded ? (
@@ -249,12 +266,13 @@ export function BookCoverCard({
   );
 
   if (onPress || onLongPress) {
+    const a11yLabel = `${work.title} by ${work.author.name}${isDownloaded ? ", downloaded offline" : ""}${hasUnreadUpdate ? ", has unread update" : ""}`;
     return (
       <Pressable
         onPress={onPress}
         onLongPress={onLongPress}
         accessibilityRole="button"
-        accessibilityLabel={`${work.title} by ${work.author.name}`}
+        accessibilityLabel={a11yLabel}
       >
         {content}
       </Pressable>

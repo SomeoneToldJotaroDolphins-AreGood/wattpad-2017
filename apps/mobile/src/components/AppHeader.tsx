@@ -60,13 +60,16 @@ export function AppHeader({
           ) : null}
 
           {showBrandMark ? (
-            <WattpadLogoMark size={28} color={fgColor} />
+            <View accessible={false} importantForAccessibility="no-hide-descendants">
+              <WattpadLogoMark size={28} color={fgColor} />
+            </View>
           ) : null}
 
           {leftSlot}
 
           <Text
             numberOfLines={1}
+            accessibilityRole="header"
             style={[styles.title, { color: fgColor }]}
           >
             {title}
@@ -102,8 +105,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   iconButton: {
-    width: 36,
-    height: 36,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: TOKENS.radius.button,

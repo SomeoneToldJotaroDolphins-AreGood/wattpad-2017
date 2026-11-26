@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Settings } from "lucide-react-native";
+import { ChevronRight, Settings } from "lucide-react-native";
 import { AppHeader } from "../../src/components/AppHeader";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import {
@@ -91,6 +91,7 @@ export default function ProfileScreen() {
           <Pressable
             onPress={() => router.push("/settings")}
             hitSlop={8}
+            accessibilityRole="button"
             accessibilityLabel="Open settings"
             style={styles.iconBtn}
           >
@@ -105,22 +106,34 @@ export default function ProfileScreen() {
       >
         {/* Classic 2017 full-width dark warm banner with centered avatar + 3-col stats */}
         <View style={styles.banner}>
-          <View style={styles.avatar}>
+          <View style={styles.avatar} accessible={false}>
             <Text style={styles.avatarText}>{initials || "R"}</Text>
           </View>
           <Text style={styles.displayName}>{displayName}</Text>
           <Text style={styles.identitySubtext}>Personal offline reader</Text>
 
           <View style={styles.statsRow}>
-            <View style={styles.statCell}>
+            <View
+              style={styles.statCell}
+              accessible
+              accessibilityLabel={`${stats.works} ${stats.works === 1 ? "work" : "works"}`}
+            >
               <Text style={styles.statValue}>{stats.works}</Text>
               <Text style={styles.statLabel}>Works</Text>
             </View>
-            <View style={styles.statCell}>
+            <View
+              style={styles.statCell}
+              accessible
+              accessibilityLabel={`${stats.chaptersRead} chapters read`}
+            >
               <Text style={styles.statValue}>{stats.chaptersRead}</Text>
               <Text style={styles.statLabel}>Chapters Read</Text>
             </View>
-            <View style={styles.statCell}>
+            <View
+              style={styles.statCell}
+              accessible
+              accessibilityLabel={`${stats.offline} offline chapters`}
+            >
               <Text style={styles.statValue}>{stats.offline}</Text>
               <Text style={styles.statLabel}>Offline</Text>
             </View>
@@ -147,23 +160,33 @@ export default function ProfileScreen() {
             </View>
           ) : (
             <View style={styles.listsBox}>
-              {lists.map((list) => (
-                <Pressable
-                  key={list.id}
-                  style={({ pressed }) => [
-                    styles.listRow,
-                    pressed && styles.rowPressed,
-                  ]}
-                  onPress={() => router.push("/(tabs)/library")}
-                >
-                  <Text style={styles.listName} numberOfLines={1}>
-                    {list.name}
-                  </Text>
-                  <Text style={styles.listCount}>
-                    {list.workIds.length} work{list.workIds.length === 1 ? "" : "s"}
-                  </Text>
-                </Pressable>
-              ))}
+              {lists.map((list) => {
+                const countLabel = `${list.workIds.length} work${list.workIds.length === 1 ? "" : "s"}`;
+                return (
+                  <Pressable
+                    key={list.id}
+                    style={({ pressed }) => [
+                      styles.listRow,
+                      pressed && styles.rowPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${list.name}, ${countLabel}`}
+                    accessibilityHint="Opens reading list in Library"
+                    onPress={() =>
+                      router.push({
+                        pathname: "/(tabs)/library",
+                        params: { tab: "lists", listId: list.id },
+                      })
+                    }
+                  >
+                    <Text style={styles.listName} numberOfLines={1}>
+                      {list.name}
+                    </Text>
+                    <Text style={styles.listCount}>{countLabel}</Text>
+                    <ChevronRight size={17} color={TOKENS.colors.textMuted} />
+                  </Pressable>
+                );
+              })}
             </View>
           )
         ) : recent.length === 0 ? (
@@ -188,7 +211,19 @@ export default function ProfileScreen() {
                 );
               })();
               return (
-                <View key={record.work.id} style={{ width: cardWidth }}>
+                <Pressable
+                  key={record.work.id}
+                  style={{ width: cardWidth }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${record.work.title} by ${record.work.author.name}`}
+                  accessibilityHint="Opens story details"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/story/[id]",
+                      params: { id: record.work.id },
+                    })
+                  }
+                >
                   <BookCoverCard
                     work={record.work}
                     localCoverUri={record.localCoverUri}
@@ -196,17 +231,11 @@ export default function ProfileScreen() {
                     showProgressBar
                     isDownloaded={record.downloadedChapters > 0}
                     width={cardWidth}
-                    onPress={() =>
-                      router.push({
-                        pathname: "/story/[id]",
-                        params: { id: record.work.id },
-                      })
-                    }
                   />
                   <Text style={styles.recentTitle} numberOfLines={2}>
                     {record.work.title}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -222,8 +251,8 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   iconBtn: {
-    width: 36,
-    height: 36,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -246,25 +275,32 @@ const styles = StyleSheet.create({
     borderRadius: 36,
     borderWidth: 2.5,
     borderColor: "#FFFFFF",
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.brandOrangeDeep,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 10,
   },
   avatarText: {
     color: TOKENS.colors.textOnOrange,
-    fontSize: 24,
+    fontSize: 26,
     fontWeight: "700",
+    includeFontPadding: false,
   },
   displayName: {
     fontSize: 19,
     fontWeight: "600",
     color: "#FFFFFF",
+    width: "100%",
+    textAlign: "center",
+    includeFontPadding: false,
   },
   identitySubtext: {
     fontSize: 12,
-    color: "rgba(255,255,255,0.78)",
-    marginTop: 2,
+    color: "rgba(255,255,255,0.92)",
+    marginTop: 3,
+    width: "100%",
+    textAlign: "center",
+    includeFontPadding: false,
   },
   statsRow: {
     flexDirection: "row",
@@ -277,17 +313,24 @@ const styles = StyleSheet.create({
   statCell: {
     flex: 1,
     alignItems: "center",
+    paddingHorizontal: 4,
     gap: 2,
   },
   statValue: {
     fontSize: 17,
     fontWeight: "700",
     color: "#FFFFFF",
+    width: "100%",
+    textAlign: "center",
+    includeFontPadding: false,
   },
   statLabel: {
     fontSize: 11,
-    color: "rgba(255,255,255,0.8)",
+    lineHeight: 16,
+    color: "rgba(255,255,255,0.92)",
+    width: "100%",
     textAlign: "center",
+    includeFontPadding: false,
   },
   loader: {
     marginVertical: 24,
@@ -315,8 +358,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    minHeight: 52,
     paddingHorizontal: 16,
     paddingVertical: 14,
+    gap: 8,
     borderBottomWidth: 1,
     borderBottomColor: TOKENS.colors.borderHairline,
   },

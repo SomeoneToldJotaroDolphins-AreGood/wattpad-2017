@@ -30,6 +30,7 @@ export function TopSubTabBar<T extends string>({
             key={tab.key}
             onPress={() => onChange(tab.key)}
             accessibilityRole="tab"
+            accessibilityLabel={tab.label}
             accessibilityState={{ selected: isActive }}
             style={styles.tab}
           >
@@ -57,7 +58,7 @@ export function TopSubTabBar<T extends string>({
 
 const styles = StyleSheet.create({
   container: {
-    height: TOKENS.layout.subTabBarHeight,
+    minHeight: TOKENS.layout.subTabBarHeight,
     backgroundColor: TOKENS.colors.bgPrimary,
     flexDirection: "row",
     borderBottomWidth: 1,
@@ -69,9 +70,13 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     position: "relative",
     paddingHorizontal: 6,
+    paddingVertical: 10,
   },
   label: {
     ...TOKENS.typography.subTabLabel,
+    textAlign: "center",
+    includeFontPadding: false,
+    flexShrink: 1,
   },
   labelActive: {
     color: TOKENS.colors.textPrimary,

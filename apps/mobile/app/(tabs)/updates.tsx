@@ -149,6 +149,8 @@ export default function UpdatesScreen() {
     return (
       <Pressable
         style={({ pressed }) => [styles.eventRow, pressed && styles.eventRowPressed]}
+        accessibilityRole="button"
+        accessibilityLabel={`${record?.work.title ?? event.workId}, New Chapter: ${event.chapterTitle}${!event.seen ? ", unread" : ""}`}
         onPress={() => void openEvent(item)}
       >
         {record ? (
@@ -188,6 +190,7 @@ export default function UpdatesScreen() {
             onPress={() => void runCheck()}
             hitSlop={8}
             disabled={checking}
+            accessibilityRole="button"
             accessibilityLabel="Check for new chapters"
             style={styles.headerButton}
           >
@@ -214,6 +217,7 @@ export default function UpdatesScreen() {
                 pressed && { backgroundColor: TOKENS.colors.brandOrangePressed },
                 checking && styles.checkButtonDisabled,
               ]}
+              accessibilityRole="button"
               onPress={() => void runCheck()}
               disabled={checking}
             >
@@ -285,8 +289,8 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   headerButton: {
-    width: 36,
-    height: 36,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -299,7 +303,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   checkButton: {
-    height: 40,
+    minHeight: 44,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.brandOrange,
     alignItems: "center",

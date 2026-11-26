@@ -18,67 +18,81 @@ export function StatRow({ stats, source, size = "compact" }: StatRowProps) {
   const textStyle = size === "detail" ? styles.detailText : styles.compactText;
   const iconColor = TOKENS.colors.textSecondary;
 
+  const readsCount = formatCompactCount(stats.reads);
+  const votesCount = formatCompactCount(stats.votes);
+  const readsLabel = source === "ao3" ? "Hits" : "Reads";
+  const votesLabel = source === "ao3" ? "Kudos" : "Votes";
+  const partsLabel = source === "ao3" ? "Chapters" : "Parts";
+
   const partsText =
     source === "ao3" && stats.expectedParts
       ? `${stats.parts}/${stats.expectedParts}`
       : String(stats.parts);
 
+  const summary = `${readsCount} ${readsLabel.toLowerCase()}, ${votesCount} ${votesLabel.toLowerCase()}, ${partsText} ${partsLabel.toLowerCase()}`;
+
   if (size === "detail") {
     return (
       <View style={styles.detailRow}>
-        <View style={styles.detailCol}>
+        <View
+          style={styles.detailCol}
+          accessible
+          accessibilityLabel={`${readsCount} ${readsLabel}`}
+        >
           <View style={styles.inline}>
             <Eye size={iconSize} color={iconColor} />
-            <Text style={styles.detailValue}>
-              {formatCompactCount(stats.reads)}
-            </Text>
+            <Text style={styles.detailValue}>{readsCount}</Text>
           </View>
-          <Text style={styles.detailLabel}>
-            {source === "ao3" ? "Hits" : "Reads"}
-          </Text>
+          <Text style={styles.detailLabel}>{readsLabel}</Text>
         </View>
 
         <View style={styles.divider} />
 
-        <View style={styles.detailCol}>
+        <View
+          style={styles.detailCol}
+          accessible
+          accessibilityLabel={`${votesCount} ${votesLabel}`}
+        >
           <View style={styles.inline}>
             <Star size={iconSize} color={iconColor} />
-            <Text style={styles.detailValue}>
-              {formatCompactCount(stats.votes)}
-            </Text>
+            <Text style={styles.detailValue}>{votesCount}</Text>
           </View>
-          <Text style={styles.detailLabel}>
-            {source === "ao3" ? "Kudos" : "Votes"}
-          </Text>
+          <Text style={styles.detailLabel}>{votesLabel}</Text>
         </View>
 
         <View style={styles.divider} />
 
-        <View style={styles.detailCol}>
+        <View
+          style={styles.detailCol}
+          accessible
+          accessibilityLabel={`${partsText} ${partsLabel}`}
+        >
           <View style={styles.inline}>
             <List size={iconSize} color={iconColor} />
             <Text style={styles.detailValue}>{partsText}</Text>
           </View>
-          <Text style={styles.detailLabel}>
-            {source === "ao3" ? "Chapters" : "Parts"}
-          </Text>
+          <Text style={styles.detailLabel}>{partsLabel}</Text>
         </View>
       </View>
     );
   }
 
   return (
-    <View style={styles.compactRow}>
+    <View style={styles.compactRow} accessible accessibilityLabel={summary}>
       <View style={styles.inline}>
         <Eye size={iconSize} color={iconColor} />
-        <Text style={textStyle}>{formatCompactCount(stats.reads)}</Text>
+        <Text style={textStyle}>{readsCount}</Text>
       </View>
-      <Text style={styles.dot}>•</Text>
+      <Text style={styles.dot} importantForAccessibility="no">
+        •
+      </Text>
       <View style={styles.inline}>
         <Star size={iconSize} color={iconColor} />
-        <Text style={textStyle}>{formatCompactCount(stats.votes)}</Text>
+        <Text style={textStyle}>{votesCount}</Text>
       </View>
-      <Text style={styles.dot}>•</Text>
+      <Text style={styles.dot} importantForAccessibility="no">
+        •
+      </Text>
       <View style={styles.inline}>
         <List size={iconSize} color={iconColor} />
         <Text style={textStyle}>{partsText}</Text>
@@ -129,6 +143,9 @@ const styles = StyleSheet.create({
   detailLabel: {
     fontSize: 11,
     color: TOKENS.colors.textSecondary,
+    width: "100%",
+    textAlign: "center",
+    includeFontPadding: false,
   },
   divider: {
     width: 1,

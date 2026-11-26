@@ -216,6 +216,7 @@ export default function SettingsScreen() {
               onChangeText={setCookie}
               placeholder="_otwarchive_session=..."
               placeholderTextColor={TOKENS.colors.textMuted}
+              accessibilityLabel="AO3 session cookie"
               autoCapitalize="none"
               autoCorrect={false}
               secureTextEntry
@@ -228,6 +229,7 @@ export default function SettingsScreen() {
               ]}
               onPress={() => void handleSaveCookie()}
               disabled={busy === "cookie"}
+              accessibilityRole="button"
             >
               <Text style={styles.primaryButtonLabel}>SAVE COOKIE</Text>
             </Pressable>
@@ -246,6 +248,7 @@ export default function SettingsScreen() {
               onChangeText={setDisplayNameLocal}
               placeholder="Reader"
               placeholderTextColor={TOKENS.colors.textMuted}
+              accessibilityLabel="Display name"
               onSubmitEditing={() => void handleSaveName()}
               onBlur={() => void handleSaveName()}
               returnKeyType="done"
@@ -268,6 +271,7 @@ export default function SettingsScreen() {
               ]}
               onPress={handleClearCache}
               disabled={busy === "cache"}
+              accessibilityRole="button"
             >
               <Text style={styles.secondaryButtonLabel}>CLEAR COVER CACHE</Text>
             </Pressable>
@@ -286,6 +290,7 @@ export default function SettingsScreen() {
               ]}
               onPress={() => void handleExport()}
               disabled={busy === "export"}
+              accessibilityRole="button"
             >
               {busy === "export" ? (
                 <ActivityIndicator size="small" color={TOKENS.colors.textOnOrange} />
@@ -301,6 +306,7 @@ export default function SettingsScreen() {
               ]}
               onPress={() => void handleImport()}
               disabled={busy === "import"}
+              accessibilityRole="button"
             >
               {busy === "import" ? (
                 <ActivityIndicator size="small" color={TOKENS.colors.brandOrange} />
@@ -353,13 +359,16 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   input: {
+    minHeight: 44,
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     borderRadius: TOKENS.radius.button,
     paddingHorizontal: 10,
-    paddingVertical: 9,
+    paddingVertical: 8,
     fontSize: 14,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
   },
   hairline: {
@@ -417,7 +426,7 @@ const styles = StyleSheet.create({
   helpText: {
     fontSize: 11,
     lineHeight: 16,
-    color: TOKENS.colors.textMuted,
+    color: TOKENS.colors.textSecondary,
     marginTop: 10,
   },
   statRow: {

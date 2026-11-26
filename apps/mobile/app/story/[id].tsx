@@ -520,6 +520,7 @@ export default function StoryDetailScreen() {
             <Pressable
               onPress={() => router.back()}
               hitSlop={10}
+              accessibilityRole="button"
               accessibilityLabel="Back"
               style={styles.heroIconBtn}
             >
@@ -529,6 +530,7 @@ export default function StoryDetailScreen() {
               <Pressable
                 onPress={() => void handleShare()}
                 hitSlop={10}
+                accessibilityRole="button"
                 accessibilityLabel="Share story"
                 style={styles.heroIconBtn}
               >
@@ -537,6 +539,7 @@ export default function StoryDetailScreen() {
               <Pressable
                 onPress={() => setMenuOpen(true)}
                 hitSlop={10}
+                accessibilityRole="button"
                 accessibilityLabel="More options"
                 style={styles.heroIconBtn}
               >
@@ -586,6 +589,7 @@ export default function StoryDetailScreen() {
                 styles.readBtn,
                 pressed && styles.readBtnPressed,
               ]}
+              accessibilityRole="button"
               onPress={() => void handleRead()}
             >
               <Text style={styles.readBtnText}>
@@ -599,6 +603,7 @@ export default function StoryDetailScreen() {
                 inLibrary && styles.squareBtnActive,
               ]}
               onPress={() => void handleToggleLibrary()}
+              accessibilityRole="button"
               accessibilityLabel={
                 inLibrary ? "Manage reading lists" : "Add to library"
               }
@@ -616,6 +621,7 @@ export default function StoryDetailScreen() {
                 allDownloaded && !downloadProgress && styles.squareBtnOffline,
               ]}
               onPress={() => void handleDownloadAll()}
+              accessibilityRole="button"
               accessibilityLabel={
                 downloadProgress ? "Cancel download" : "Download all chapters"
               }
@@ -721,6 +727,8 @@ export default function StoryDetailScreen() {
                 <Pressable
                   onPress={() => setSynopsisExpanded((prev) => !prev)}
                   hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: synopsisExpanded }}
                 >
                   <Text style={styles.readMoreText}>
                     {synopsisExpanded ? "Show less" : "Read more"}
@@ -790,6 +798,8 @@ export default function StoryDetailScreen() {
               <Pressable
                 onPress={() => setTocOpen(false)}
                 hitSlop={10}
+                style={styles.tocCloseBtn}
+                accessibilityRole="button"
                 accessibilityLabel="Close table of contents"
               >
                 <X size={20} color={TOKENS.colors.textPrimary} />
@@ -819,6 +829,7 @@ export default function StoryDetailScreen() {
                       styles.chapterRow,
                       pressed && styles.tocRowPressed,
                     ]}
+                    accessibilityRole="button"
                     onPress={() => void handleRead(item)}
                   >
                     <View style={styles.chapterMain}>
@@ -876,6 +887,7 @@ export default function StoryDetailScreen() {
           >
             <Pressable
               style={styles.menuRow}
+              accessibilityRole="button"
               onPress={() => {
                 setMenuOpen(false);
                 setTimeout(() => setListModalOpen(true), 180);
@@ -889,6 +901,7 @@ export default function StoryDetailScreen() {
               <>
                 <Pressable
                   style={styles.menuRow}
+                  accessibilityRole="button"
                   onPress={() => void handleArchiveToggle()}
                 >
                   <Archive size={18} color={TOKENS.colors.textPrimary} />
@@ -901,6 +914,7 @@ export default function StoryDetailScreen() {
 
                 <Pressable
                   style={styles.menuRow}
+                  accessibilityRole="button"
                   onPress={handleRemoveFromLibrary}
                 >
                   <Trash2 size={18} color="#C62828" />
@@ -1006,7 +1020,10 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   heroIconBtn: {
-    padding: 6,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   heroCoverWrap: {
     alignItems: "center",
@@ -1104,7 +1121,7 @@ const styles = StyleSheet.create({
   dlProgressLabel: {
     fontSize: 11,
     fontWeight: "700",
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
   },
   dlBanner: {
     gap: 5,
@@ -1132,7 +1149,7 @@ const styles = StyleSheet.create({
   dlCancelText: {
     fontSize: 11,
     fontWeight: "700",
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
   },
   dlDoneText: {
     fontSize: 12,
@@ -1201,7 +1218,7 @@ const styles = StyleSheet.create({
   readMoreText: {
     fontSize: 13,
     fontWeight: "600",
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
   },
   tocRow: {
     height: 48,
@@ -1255,6 +1272,12 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: 10,
   },
+  tocCloseBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   sheetTitle: {
     fontSize: 16,
     fontWeight: "700",
@@ -1292,7 +1315,7 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.textMuted,
   },
   chapterTitleCurrent: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
     fontWeight: "700",
   },
   chapterMeta: {

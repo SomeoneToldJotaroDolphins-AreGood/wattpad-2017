@@ -11,7 +11,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -131,6 +131,10 @@ export default function LibraryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
+  const params = useLocalSearchParams<{
+    tab?: string;
+    listId?: string;
+  }>();
 
   const viewMode = useConfigStore((s) => s.libraryViewMode);
   const setViewMode = useConfigStore((s) => s.setLibraryViewMode);
@@ -154,6 +158,26 @@ export default function LibraryScreen() {
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadWorkProgress | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
+  const lastNavKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    const tabParam = typeof params.tab === "string" ? params.tab : "";
+    const listIdParam = typeof params.listId === "string" ? params.listId : "";
+    const key = `${tabParam}|${listIdParam}`;
+    if (key === "|" || key === lastNavKeyRef.current) return;
+    lastNavKeyRef.current = key;
+    if (
+      tabParam === "current" ||
+      tabParam === "archive" ||
+      tabParam === "lists"
+    ) {
+      setActiveTab(tabParam);
+    }
+    if (listIdParam) {
+      setActiveTab("lists");
+      setSelectedListId(listIdParam);
+    }
+  }, [params.tab, params.listId]);
 
   useEffect(() => {
     return () => {
@@ -529,6 +553,7 @@ export default function LibraryScreen() {
             <Pressable
               onPress={() => setViewMode(viewMode === "grid" ? "list" : "grid")}
               hitSlop={8}
+              accessibilityRole="button"
               accessibilityLabel={
                 viewMode === "grid"
                   ? "Switch to list view"
@@ -545,6 +570,7 @@ export default function LibraryScreen() {
             <Pressable
               onPress={cycleSort}
               hitSlop={8}
+              accessibilityRole="button"
               accessibilityLabel={`Sort library (currently ${SORT_LABELS[sort]})`}
               style={styles.headerAction}
             >
@@ -553,7 +579,9 @@ export default function LibraryScreen() {
             <Pressable
               onPress={() => setShowFilterBar((prev) => !prev)}
               hitSlop={8}
+              accessibilityRole="button"
               accessibilityLabel="Filter local library"
+              accessibilityState={{ expanded: showFilterBar }}
               style={styles.headerAction}
             >
               <Filter size={19} color="#FFFFFF" />
@@ -613,6 +641,16 @@ export default function LibraryScreen() {
                 <Pressable
                   key={src}
                   onPress={() => setSourceFilter(src)}
+                  hitSlop={4}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={
+                    src === "all"
+                      ? "All sources"
+                      : src === "wattpad"
+                        ? "Wattpad only"
+                        : "Archive of Our Own only"
+                  }
                   style={[
                     styles.sourceChip,
                     active && styles.sourceChipActive,
@@ -740,10 +778,31 @@ export default function LibraryScreen() {
               />
               <Pressable
                 onPress={() => void handleCreateList()}
-                style={styles.createListBtn}
+                disabled={!newListName.trim()}
+                accessibilityRole="button"
+                accessibilityLabel="Create reading list"
+                accessibilityState={{ disabled: !newListName.trim() }}
+                style={[
+                  styles.createListBtn,
+                  !newListName.trim() && styles.createListBtnDisabled,
+                ]}
               >
-                <Plus size={16} color="#FFFFFF" />
-                <Text style={styles.createListBtnText}>ADD</Text>
+                <Plus
+                  size={16}
+                  color={
+                    newListName.trim()
+                      ? "#FFFFFF"
+                      : TOKENS.colors.disabledText
+                  }
+                />
+                <Text
+                  style={[
+                    styles.createListBtnText,
+                    !newListName.trim() && styles.createListBtnTextDisabled,
+                  ]}
+                >
+                  ADD
+                </Text>
               </Pressable>
             </View>
 
@@ -943,8 +1002,8 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgPrimary,
   },
   headerAction: {
-    width: 34,
-    height: 34,
+    minWidth: 40,
+    minHeight: 40,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: TOKENS.radius.button,
@@ -968,10 +1027,12 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   sourceChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    minHeight: 32,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderRadius: TOKENS.radius.chip,
     backgroundColor: TOKENS.colors.bgChip,
+    justifyContent: "center",
   },
   sourceChipActive: {
     backgroundColor: TOKENS.colors.completedTeal,
@@ -992,20 +1053,26 @@ const styles = StyleSheet.create({
     borderBottomColor: TOKENS.colors.borderHairline,
   },
   filterBarInput: {
-    height: 36,
+    minHeight: 42,
     paddingHorizontal: 10,
+    paddingVertical: 6,
     backgroundColor: TOKENS.colors.bgSectionBand,
     borderRadius: TOKENS.radius.button,
     fontSize: 13,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
   },
   filterInput: {
     flex: 1,
-    height: 36,
+    minHeight: 42,
     paddingHorizontal: 10,
+    paddingVertical: 6,
     backgroundColor: TOKENS.colors.bgSectionBand,
     borderRadius: TOKENS.radius.button,
     fontSize: 13,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
   },
   gridCanvas: {
@@ -1074,7 +1141,7 @@ const styles = StyleSheet.create({
   listOfflineText: {
     fontSize: 11,
     fontWeight: "500",
-    color: TOKENS.colors.offlineBadgeBg,
+    color: TOKENS.colors.offlineText,
   },
   listProgressTrack: {
     height: TOKENS.layout.progressBarHeight,
@@ -1110,17 +1177,26 @@ const styles = StyleSheet.create({
   createListBtn: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
-    paddingHorizontal: 12,
-    height: 36,
+    paddingHorizontal: 14,
+    minHeight: 42,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.brandOrange,
+  },
+  createListBtnDisabled: {
+    backgroundColor: TOKENS.colors.disabledBg,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.disabledBorder,
   },
   createListBtnText: {
     fontSize: 12,
     fontWeight: "700",
     color: "#FFFFFF",
     letterSpacing: 0.4,
+  },
+  createListBtnTextDisabled: {
+    color: TOKENS.colors.disabledText,
   },
   readingListRow: {
     flexDirection: "row",
@@ -1232,7 +1308,7 @@ const styles = StyleSheet.create({
   dlCancelText: {
     fontSize: 11,
     fontWeight: "700",
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
   },
   dlTrack: {
     height: 3,

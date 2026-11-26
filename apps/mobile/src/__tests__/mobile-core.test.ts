@@ -653,3 +653,73 @@ describe("Phase 4 dual-source search -> detail -> offline flow (on-device Direct
     );
   });
 });
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  return [
+    Number.parseInt(clean.slice(0, 2), 16),
+    Number.parseInt(clean.slice(2, 4), 16),
+    Number.parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = hexToRgb(hex).map((c) => {
+    const srgb = c / 255;
+    return srgb <= 0.03928
+      ? srgb / 12.92
+      : Math.pow((srgb + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+describe("WCAG 2.1 contrast compliance", () => {
+  it("meets AA contrast on primary white and warm paper surfaces", () => {
+    const bodyTextTokens = [
+      TOKENS.colors.textPrimary,
+      TOKENS.colors.textHeading,
+      TOKENS.colors.textBodySecondary,
+      TOKENS.colors.textSecondary,
+      TOKENS.colors.textMuted,
+      TOKENS.colors.textSubTabInactive,
+      TOKENS.colors.brandOrangeLink,
+      TOKENS.colors.tealDark,
+      TOKENS.colors.offlineText,
+    ];
+
+    for (const fg of bodyTextTokens) {
+      assert.ok(
+        contrastRatio(fg, TOKENS.colors.bgPrimary) >= 4.5,
+        `${fg} failed 4.5:1 on bgPrimary (${contrastRatio(fg, TOKENS.colors.bgPrimary).toFixed(2)})`,
+      );
+      assert.ok(
+        contrastRatio(fg, TOKENS.colors.bgLibraryCanvas) >= 4.5,
+        `${fg} failed 4.5:1 on bgLibraryCanvas (${contrastRatio(fg, TOKENS.colors.bgLibraryCanvas).toFixed(2)})`,
+      );
+    }
+
+    assert.ok(contrastRatio(TOKENS.colors.tealDark, "#E8F8F8") >= 4.5);
+    assert.ok(
+      contrastRatio(TOKENS.colors.disabledText, TOKENS.colors.disabledBg) >=
+        4.5,
+    );
+    assert.ok(
+      contrastRatio(TOKENS.colors.textTabInactive, TOKENS.colors.bgPrimary) >=
+        3.0,
+    );
+    assert.ok(
+      contrastRatio(
+        TOKENS.colors.readerSepiaSecondary,
+        TOKENS.colors.readerSepiaBg,
+      ) >= 4.5,
+    );
+  });
+});

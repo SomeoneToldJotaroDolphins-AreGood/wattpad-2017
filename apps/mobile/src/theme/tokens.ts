@@ -9,10 +9,10 @@ export const TOKENS = {
     brandOrange: "#FF9912", // wattpad_orange
     brandOrangePressed: "#FF8C00", // wattpad_dark_orange (also active bottom tab tint)
     brandOrangeDeep: "#D25D07", // action_bar_menu_item_pressed
-    brandOrangeLink: "#FF8E10", // discover_carousel_view_all_text
+    brandOrangeLink: "#B84D00", // WCAG AA accessible orange text/links on light surfaces
     wattpadRed: "#FF500A", // wattpad_red (2017 APK accent)
     completedTeal: "#00B2B2", // wattpad_teal (sub-tab underline, progress bars, completed badge)
-    tealDark: "#008286", // wattpad_dark_teal
+    tealDark: "#006B6E", // wattpad_dark_teal (WCAG AA on white & #E8F8F8)
     notificationRed: "#EF3B3B", // nav_tab_notification_indicator
     /** Used exclusively as a 16px-tall corner AO3 pill on AO3 cards/covers. */
     ao3Crimson: "#990000",
@@ -23,20 +23,24 @@ export const TOKENS = {
     bgChip: "#EDEDED", // wattpad_light_grey
     borderHairline: "#DED8CF", // list_divider / bottom_bar_stroke / list_item_border
     borderCover: "#DED8CF", // placeholder_border
-    borderButton: "#CCCCCC", // grey_CCC
+    borderButton: "#B5AFA6", // flat 2017 outline button border
 
     textPrimary: "#333333", // wattpad_dark_grey
     textHeading: "#3D3A36", // greyish_brown
     textBodySecondary: "#4E4B46", // activity_feed_story_description
-    textSecondary: "#827C78", // discover_module_header_subhead / story_meta_data_dark_grey
-    textSubTabInactive: "rgba(51, 51, 51, 0.51)", // secondary_tab_header_text_unselected (#82333333)
-    textTabInactive: "#A59C96", // tab_navigation_bar_icon
-    textMuted: "#A59C96", // activity_feed_event_timestamp
+    textSecondary: "#635E5A", // WCAG AA secondary metadata
+    textSubTabInactive: "#66615C", // WCAG AA unselected sub-tab label
+    textTabInactive: "#766F6A", // WCAG AA 3:1+ UI icon/tab label
+    textMuted: "#6B655F", // WCAG AA muted timestamps & placeholders
     textOnOrange: "#FFFFFF",
 
     progressTrack: "#DED8CF", // classic below-cover progress track
     progressTrackLight: "#CCCCCC", // reading_progress_seek_bar_unfilled
     offlineBadgeBg: "#2CA627", // green_darkened
+    offlineText: "#1E7B1A", // WCAG AA green offline status text
+    disabledBg: "#E4DFD7",
+    disabledBorder: "#CFC9BF",
+    disabledText: "#5F5A54",
     commentBubbleBg: "#CCCCCC", // classic grey inline comment speech bubble
     commentBubbleActive: "#F89B33", // comment_dialog_comment_clickable_text
 
@@ -47,7 +51,7 @@ export const TOKENS = {
 
     readerSepiaBg: "#FBF0DA", // reader_theme_sepia_background
     readerSepiaText: "#5A4637", // reader_theme_sepia_text
-    readerSepiaSecondary: "#8A7966", // reader_theme_sepia_settings_font
+    readerSepiaSecondary: "#6B5B4B", // reader_theme_sepia_settings_font (WCAG AA)
     readerSepiaNoteBg: "#F8F5F0", // reader_theme_sepia_button
 
     readerNightBg: "#181818",
@@ -78,7 +82,7 @@ export const TOKENS = {
   },
 
   typography: {
-    topBarTitle: { fontSize: 19, fontWeight: "500" as const },
+    topBarTitle: { fontSize: 19, fontWeight: "600" as const },
     subTabLabel: {
       fontSize: 12,
       fontWeight: "600" as const,

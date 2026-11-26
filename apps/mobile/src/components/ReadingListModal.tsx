@@ -99,6 +99,8 @@ export function ReadingListModal({
     }
   };
 
+  const canCreate = Boolean(newName.trim()) && !busy;
+
   return (
     <Modal
       visible={visible && Boolean(work)}
@@ -129,6 +131,8 @@ export function ReadingListModal({
             <Pressable
               onPress={onClose}
               hitSlop={10}
+              style={styles.closeBtn}
+              accessibilityRole="button"
               accessibilityLabel="Close reading lists"
             >
               <X size={20} color={TOKENS.colors.textPrimary} />
@@ -142,19 +146,37 @@ export function ReadingListModal({
               placeholder="Create new reading list..."
               placeholderTextColor={TOKENS.colors.textMuted}
               style={styles.input}
+              accessibilityLabel="New reading list name"
               onSubmitEditing={() => void handleCreateAndAdd()}
               returnKeyType="done"
             />
             <Pressable
               style={[
                 styles.createBtn,
-                (!newName.trim() || busy) && styles.createBtnDisabled,
+                !canCreate && styles.createBtnDisabled,
               ]}
               onPress={() => void handleCreateAndAdd()}
-              disabled={!newName.trim() || busy}
+              disabled={!canCreate}
+              accessibilityRole="button"
+              accessibilityLabel="Create and add to reading list"
+              accessibilityState={{ disabled: !canCreate }}
             >
-              <Plus size={15} color={TOKENS.colors.textOnOrange} />
-              <Text style={styles.createBtnText}>ADD</Text>
+              <Plus
+                size={15}
+                color={
+                  canCreate
+                    ? TOKENS.colors.textOnOrange
+                    : TOKENS.colors.disabledText
+                }
+              />
+              <Text
+                style={[
+                  styles.createBtnText,
+                  !canCreate && styles.createBtnTextDisabled,
+                ]}
+              >
+                ADD
+              </Text>
             </Pressable>
           </View>
 
@@ -169,11 +191,15 @@ export function ReadingListModal({
             }
             renderItem={({ item }) => {
               const checked = work ? item.workIds.includes(work.id) : false;
+              const countLabel = `${item.workIds.length} ${item.workIds.length === 1 ? "story" : "stories"}`;
               return (
                 <Pressable
                   style={styles.row}
                   onPress={() => void handleToggleList(item)}
                   disabled={busy}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked }}
+                  accessibilityLabel={`${item.name}, ${countLabel}`}
                 >
                   <View style={[styles.box, checked && styles.boxChecked]}>
                     {checked ? (
@@ -188,10 +214,7 @@ export function ReadingListModal({
                     <Text style={styles.rowName} numberOfLines={1}>
                       {item.name}
                     </Text>
-                    <Text style={styles.rowCount}>
-                      {item.workIds.length}{" "}
-                      {item.workIds.length === 1 ? "story" : "stories"}
-                    </Text>
+                    <Text style={styles.rowCount}>{countLabel}</Text>
                   </View>
                 </Pressable>
               );
@@ -231,6 +254,12 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: 10,
   },
+  closeBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   title: {
     fontSize: 15,
     fontWeight: "700",
@@ -250,32 +279,41 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    height: 36,
+    minHeight: 42,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     borderRadius: TOKENS.radius.button,
     paddingHorizontal: 10,
+    paddingVertical: 6,
     fontSize: 13,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   createBtn: {
-    height: 36,
-    paddingHorizontal: 12,
+    minHeight: 42,
+    paddingHorizontal: 14,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.brandOrange,
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
   },
   createBtnDisabled: {
-    opacity: 0.45,
+    backgroundColor: TOKENS.colors.disabledBg,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.disabledBorder,
   },
   createBtnText: {
     fontSize: 12,
     fontWeight: "700",
     color: TOKENS.colors.textOnOrange,
     letterSpacing: 0.4,
+  },
+  createBtnTextDisabled: {
+    color: TOKENS.colors.disabledText,
   },
   list: {
     maxHeight: 280,

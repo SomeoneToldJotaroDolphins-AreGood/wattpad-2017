@@ -62,7 +62,7 @@ const GENRE_TILES: GenreTile[] = [
   { label: "Fanfiction", tag: "fanfiction", bg: "#990000" },
   { label: "Mystery", tag: "mystery", bg: "#4A4E69" },
   { label: "Thriller", tag: "thriller", bg: "#2F3E46" },
-  { label: "Adventure", tag: "adventure", bg: "#B85D19" },
+  { label: "Adventure", tag: "adventure", bg: "#A44F11" },
   { label: "Historical", tag: "historical", bg: "#6C584C" },
   { label: "Paranormal", tag: "paranormal", bg: "#5B3E6E" },
   { label: "Poetry", tag: "poetry", bg: "#3A6B5C" },
@@ -236,7 +236,11 @@ export default function HomeScreen() {
         variant="orange"
         rightSlot={
           <View style={styles.headerRight}>
-            <View style={styles.headerSourceRow}>
+            <View
+              style={styles.headerSourceRow}
+              accessibilityRole="tablist"
+              accessibilityLabel="Source filter"
+            >
               {(["all", "wattpad", "ao3"] as const).map((src) => {
                 const active = sourceFilter === src;
                 return (
@@ -246,6 +250,16 @@ export default function HomeScreen() {
                       setSourceFilter(src);
                       setFeaturedIndex(0);
                     }}
+                    hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={
+                      src === "all"
+                        ? "All sources"
+                        : src === "wattpad"
+                          ? "Wattpad only"
+                          : "Archive of Our Own only"
+                    }
                     style={[
                       styles.headerChip,
                       active && styles.headerChipActive,
@@ -266,6 +280,7 @@ export default function HomeScreen() {
             <Pressable
               onPress={() => router.push("/(tabs)/search")}
               hitSlop={8}
+              accessibilityRole="button"
               accessibilityLabel="Search Wattpad and AO3"
               style={styles.searchBtn}
             >
@@ -386,6 +401,20 @@ export default function HomeScreen() {
               }
               variant="rich"
               items={shelf.items.map((work) => ({ work }))}
+              onActionPress={() =>
+                router.push({
+                  pathname: "/(tabs)/search",
+                  params: {
+                    source: shelf.source,
+                    sort:
+                      shelf.source === "ao3"
+                        ? "votes"
+                        : shelf.id.includes("hot")
+                          ? "hot"
+                          : "reads",
+                  },
+                })
+              }
               onPressItem={(item) => handleOpenStory(item.work)}
               showDividerBand={idx < shelves.length - 1}
             />
@@ -398,7 +427,9 @@ export default function HomeScreen() {
           contentContainerStyle={styles.browseContent}
           keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.browseHeading}>Genres</Text>
+          <Text style={styles.browseHeading} accessibilityRole="header">
+            Genres
+          </Text>
           <View style={styles.genreGrid}>
             {GENRE_TILES.map((genre) => (
               <Pressable
@@ -410,6 +441,7 @@ export default function HomeScreen() {
                 ]}
                 onPress={() => handleOpenGenre(genre)}
                 accessibilityRole="button"
+                accessibilityLabel={`Browse ${genre.label} stories`}
               >
                 <Text style={styles.genreLabel}>{genre.label}</Text>
               </Pressable>
@@ -423,7 +455,12 @@ export default function HomeScreen() {
               <View style={styles.ao3Pill}>
                 <Text style={styles.ao3PillText}>AO3</Text>
               </View>
-              <Text style={styles.browseHeadingInline}>Pinned Fandoms</Text>
+              <Text
+                style={styles.browseHeadingInline}
+                accessibilityRole="header"
+              >
+                Pinned Fandoms
+              </Text>
             </View>
 
             <View style={styles.fandomGrid}>
@@ -432,6 +469,8 @@ export default function HomeScreen() {
                   <Pressable
                     style={styles.fandomTileMain}
                     onPress={() => handleOpenFandom(fandom)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Search AO3 fandom ${fandom}`}
                   >
                     <Text style={styles.fandomTileText} numberOfLines={2}>
                       {fandom}
@@ -439,11 +478,12 @@ export default function HomeScreen() {
                   </Pressable>
                   <Pressable
                     onPress={() => void removePinnedFandom(fandom)}
-                    hitSlop={8}
+                    hitSlop={6}
+                    accessibilityRole="button"
                     accessibilityLabel={`Unpin ${fandom}`}
                     style={styles.unpinBtn}
                   >
-                    <X size={13} color={TOKENS.colors.textMuted} />
+                    <X size={15} color={TOKENS.colors.textSecondary} />
                   </Pressable>
                 </View>
               ))}
@@ -456,6 +496,7 @@ export default function HomeScreen() {
                 placeholder="Pin an AO3 fandom shortcut..."
                 placeholderTextColor={TOKENS.colors.textMuted}
                 style={styles.addFandomInput}
+                accessibilityLabel="AO3 fandom name to pin"
                 onSubmitEditing={() => void handleAddPinnedFandom()}
                 returnKeyType="done"
               />
@@ -466,9 +507,26 @@ export default function HomeScreen() {
                 ]}
                 onPress={() => void handleAddPinnedFandom()}
                 disabled={!newFandomText.trim()}
+                accessibilityRole="button"
+                accessibilityLabel="Pin AO3 fandom"
+                accessibilityState={{ disabled: !newFandomText.trim() }}
               >
-                <Plus size={15} color="#FFFFFF" />
-                <Text style={styles.addFandomBtnText}>PIN</Text>
+                <Plus
+                  size={15}
+                  color={
+                    newFandomText.trim()
+                      ? "#FFFFFF"
+                      : TOKENS.colors.disabledText
+                  }
+                />
+                <Text
+                  style={[
+                    styles.addFandomBtnText,
+                    !newFandomText.trim() && styles.addFandomBtnTextDisabled,
+                  ]}
+                >
+                  PIN
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -562,26 +620,34 @@ const styles = StyleSheet.create({
   headerSourceRow: {
     flexDirection: "row",
     borderRadius: TOKENS.radius.chip,
-    backgroundColor: "rgba(0,0,0,0.16)",
+    backgroundColor: "rgba(0,0,0,0.28)",
     padding: 2,
   },
   headerChip: {
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    minWidth: 34,
+    minHeight: 32,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     borderRadius: 2,
+    alignItems: "center",
+    justifyContent: "center",
   },
   headerChipActive: {
     backgroundColor: "#FFFFFF",
   },
   headerChipText: {
     fontSize: 11,
-    fontWeight: "600",
-    color: "rgba(255,255,255,0.88)",
+    fontWeight: "700",
+    color: "#FFFFFF",
   },
   headerChipTextActive: {
-    color: TOKENS.colors.brandOrangePressed,
+    color: TOKENS.colors.brandOrangeLink,
   },
   searchBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
     padding: 4,
   },
   scroll: {
@@ -773,6 +839,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#FFFFFF",
     letterSpacing: 0.2,
+    includeFontPadding: false,
   },
   pressed: {
     opacity: 0.84,
@@ -819,6 +886,8 @@ const styles = StyleSheet.create({
   },
   fandomTileMain: {
     flex: 1,
+    minHeight: 38,
+    justifyContent: "center",
     paddingRight: 4,
   },
   fandomTileText: {
@@ -828,7 +897,10 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
   unpinBtn: {
-    padding: 4,
+    width: 34,
+    height: 34,
+    alignItems: "center",
+    justifyContent: "center",
   },
   addFandomRow: {
     flexDirection: "row",
@@ -837,31 +909,40 @@ const styles = StyleSheet.create({
   },
   addFandomInput: {
     flex: 1,
-    height: 38,
+    minHeight: 44,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     borderRadius: TOKENS.radius.button,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     fontSize: 13,
+    textAlignVertical: "center",
+    includeFontPadding: false,
     color: TOKENS.colors.textPrimary,
     backgroundColor: TOKENS.colors.bgPrimary,
   },
   addFandomBtn: {
-    height: 38,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingHorizontal: 14,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.brandOrange,
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
   },
   addFandomBtnDisabled: {
-    opacity: 0.45,
+    backgroundColor: TOKENS.colors.disabledBg,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.disabledBorder,
   },
   addFandomBtnText: {
     fontSize: 12,
     fontWeight: "700",
     color: "#FFFFFF",
     letterSpacing: 0.4,
+  },
+  addFandomBtnTextDisabled: {
+    color: TOKENS.colors.disabledText,
   },
 });
