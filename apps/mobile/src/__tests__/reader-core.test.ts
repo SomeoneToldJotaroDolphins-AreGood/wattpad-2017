@@ -8,6 +8,15 @@ import {
 } from "../utils/paging";
 import { computeReadingProgress } from "../utils/format";
 import { parseReaderSettings } from "../store/readerSettings";
+import {
+  buildBookmarkExcerpt,
+  computeHorizontalSwipeDirection,
+  countChapterWords,
+  estimateReadingMinutesLeft,
+  findParagraphMatches,
+  formatReadingTimeLeft,
+  splitTextWithHighlights,
+} from "../utils/readerHelpers";
 
 describe("Reader rich-text parser (sanitized HTML only)", () => {
   it("parses nested inline formatting", () => {
@@ -151,19 +160,35 @@ describe("Reader settings persistence validation", () => {
         fontFamily: "mono",
         fontSize: 99,
         lineSpacing: "relaxed",
+        textAlign: "justify",
+        margins: "wide",
+        paragraphSpacing: "compact",
+        paragraphIndent: true,
+        useSystemBrightness: false,
         brightness: 0,
         readingMode: "paging",
+        showInlineComments: false,
+        autoExpandNotes: true,
+        autoScrollSpeed: 9,
       }),
     );
     assert.equal(parsed?.theme, "night");
     assert.equal(parsed?.oledNight, true);
     assert.equal(parsed?.fontFamily, "mono");
     assert.equal(parsed?.fontSize, 26);
+    assert.equal(parsed?.textAlign, "justify");
+    assert.equal(parsed?.margins, "wide");
+    assert.equal(parsed?.paragraphSpacing, "compact");
+    assert.equal(parsed?.paragraphIndent, true);
+    assert.equal(parsed?.useSystemBrightness, false);
     assert.equal(parsed?.brightness, 0.1);
     assert.equal(parsed?.readingMode, "paging");
+    assert.equal(parsed?.showInlineComments, false);
+    assert.equal(parsed?.autoExpandNotes, true);
+    assert.equal(parsed?.autoScrollSpeed, 3);
   });
 
-  it("falls back to defaults for invalid enums and corrupt JSON", () => {
+  it("falls back to defaults for invalid enums, omitted keys, and corrupt JSON", () => {
     assert.equal(parseReaderSettings("not json"), null);
     assert.equal(parseReaderSettings('"string"'), null);
     const parsed = parseReaderSettings(
@@ -173,6 +198,69 @@ describe("Reader settings persistence validation", () => {
     assert.equal(parsed?.fontFamily, "georgia");
     assert.equal(parsed?.fontSize, 17);
     assert.equal(parsed?.oledNight, false);
+    assert.equal(parsed?.textAlign, "left");
+    assert.equal(parsed?.margins, "normal");
+    assert.equal(parsed?.paragraphSpacing, "normal");
+    assert.equal(parsed?.paragraphIndent, false);
+    assert.equal(parsed?.useSystemBrightness, true);
+    assert.equal(parsed?.showInlineComments, true);
+    assert.equal(parsed?.autoExpandNotes, false);
+    assert.equal(parsed?.autoScrollSpeed, 1);
+  });
+});
+
+describe("Reader helpers (word count, search, excerpts, swipes)", () => {
+  it("counts words and estimates remaining reading time", () => {
+    const paragraphs = [
+      { index: 0, html: "<p>One <strong>two</strong> three</p>" },
+      { index: 1, html: "<p>Four five &amp; six</p>" },
+    ];
+    assert.equal(countChapterWords(paragraphs), 7);
+    assert.equal(estimateReadingMinutesLeft(2300, 0), 10);
+    assert.equal(estimateReadingMinutesLeft(2300, 0.5), 5);
+    assert.equal(estimateReadingMinutesLeft(2300, 0.995), 0);
+    assert.equal(formatReadingTimeLeft(0), "Done");
+    assert.equal(formatReadingTimeLeft(7), "7 min left");
+    assert.equal(formatReadingTimeLeft(60), "1h left");
+    assert.equal(formatReadingTimeLeft(75), "1h 15m left");
+  });
+
+  it("finds case-insensitive matches across paragraphs and splits highlight segments", () => {
+    const paragraphs = [
+      { index: 0, html: "<p>Light and light again.</p>" },
+      { index: 1, html: "<p>No match here.</p>" },
+      { index: 2, html: "<p><strong>LIGHT</strong> shines</p>" },
+    ];
+    assert.deepEqual(findParagraphMatches(paragraphs, "light"), [
+      { paragraphIndex: 0, start: 0, end: 5 },
+      { paragraphIndex: 0, start: 10, end: 15 },
+      { paragraphIndex: 2, start: 0, end: 5 },
+    ]);
+    assert.deepEqual(findParagraphMatches(paragraphs, "   "), []);
+    assert.deepEqual(splitTextWithHighlights("Light and light", "LIGHT"), [
+      { text: "Light", highlighted: true },
+      { text: " and ", highlighted: false },
+      { text: "light", highlighted: true },
+    ]);
+  });
+
+  it("builds bookmark excerpts and detects horizontal swipes", () => {
+    assert.equal(
+      buildBookmarkExcerpt(undefined, "Chapter 1"),
+      "Chapter 1",
+    );
+    assert.equal(
+      buildBookmarkExcerpt({ index: 0, html: "<p>  Hello   world  </p>" }, "Ch 1"),
+      "Hello world",
+    );
+    assert.equal(
+      buildBookmarkExcerpt({ index: 0, html: "<p>abcdefghij</p>" }, "Ch 1", 6),
+      "abcde…",
+    );
+    assert.equal(computeHorizontalSwipeDirection(-60, 10), "next");
+    assert.equal(computeHorizontalSwipeDirection(60, 10), "prev");
+    assert.equal(computeHorizontalSwipeDirection(-30, 5), null);
+    assert.equal(computeHorizontalSwipeDirection(-60, 50), null);
   });
 });
 

@@ -7,7 +7,10 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
+  useWindowDimensions,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -19,13 +22,21 @@ import { StatusBar } from "expo-status-bar";
 import * as Brightness from "expo-brightness";
 import {
   ArrowLeft,
+  Bookmark,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  ChevronUp,
   List,
   Lock,
   MessageCircle,
+  Moon,
+  Pause,
+  Play,
+  Search,
   Star,
   Sun,
+  Trash2,
   X,
 } from "lucide-react-native";
 import {
@@ -42,6 +53,9 @@ import { ReaderCommentsSheet } from "../../src/components/ReaderCommentsSheet";
 import { ReaderParagraph } from "../../src/components/ReaderParagraph";
 import { ReaderSettingsSheet } from "../../src/components/ReaderSettingsSheet";
 import {
+  addBookmark,
+  deleteBookmark,
+  getBookmarksForWork,
   getChapter,
   getDownloadedChapterIds,
   getReadingProgress,
@@ -49,29 +63,56 @@ import {
   saveChapter,
   setWorkUnreadFlag,
   upsertReadingProgress,
+  type BookmarkRecord,
 } from "../../src/db/schema";
+import {
+  MAX_AUTO_SCROLL_SPEED,
+  MIN_AUTO_SCROLL_SPEED,
+} from "../../src/store/readerSettings";
 import { useReaderStore } from "../../src/store/useReaderStore";
 import { getReaderPalette, TOKENS } from "../../src/theme/tokens";
-import { computeReadingProgress } from "../../src/utils/format";
+import { computeReadingProgress, formatRelativeTime } from "../../src/utils/format";
 import {
   buildPages,
   clampPageIndex,
   pageIndexOfParagraph,
   type ReaderPage,
 } from "../../src/utils/paging";
+import {
+  MARGIN_PX,
+  PARAGRAPH_GAP_PX,
+  buildBookmarkExcerpt,
+  computeHorizontalSwipeDirection,
+  countChapterWords,
+  estimateReadingMinutesLeft,
+  findParagraphMatches,
+  formatReadingTimeLeft,
+} from "../../src/utils/readerHelpers";
 
 const SAVE_INTERVAL_MS = 3000;
-const PARAGRAPH_GAP = 16;
+const AUTO_SCROLL_BASE_PX_PER_SEC = 36;
 
 interface NoteBoxProps {
   label: string;
   html: string;
   palette: ReturnType<typeof getReaderPalette>;
   fontSize: number;
+  defaultExpanded: boolean;
 }
 
-function NoteBox({ label, html, palette, fontSize }: NoteBoxProps) {
-  const [expanded, setExpanded] = useState(false);
+function NoteBox({
+  label,
+  html,
+  palette,
+  fontSize,
+  defaultExpanded,
+}: NoteBoxProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  useEffect(() => {
+    setExpanded(defaultExpanded);
+  }, [defaultExpanded]);
+
   return (
     <Pressable
       style={[
@@ -91,7 +132,13 @@ function NoteBox({ label, html, palette, fontSize }: NoteBoxProps) {
         />
       </View>
       {expanded ? (
-        <Text style={{ color: palette.text, fontSize: fontSize - 2, lineHeight: Math.round((fontSize - 2) * 1.5) }}>
+        <Text
+          style={{
+            color: palette.text,
+            fontSize: fontSize - 2,
+            lineHeight: Math.round((fontSize - 2) * 1.5),
+          }}
+        >
           {stripHtmlToText(html)}
         </Text>
       ) : null}
@@ -99,39 +146,117 @@ function NoteBox({ label, html, palette, fontSize }: NoteBoxProps) {
   );
 }
 
+interface ProgressScrubberProps {
+  fraction: number;
+  trackColor: string;
+  onScrub: (fraction: number) => void;
+}
+
+function ProgressScrubber({
+  fraction,
+  trackColor,
+  onScrub,
+}: ProgressScrubberProps) {
+  const [width, setWidth] = useState(0);
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
+
+  const applyTouch = (locationX: number): void => {
+    if (width <= 0) return;
+    const next = Math.max(0, Math.min(1, locationX / width));
+    onScrub(next);
+  };
+
+  return (
+    <View
+      style={styles.scrubberTouchArea}
+      onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+      onStartShouldSetResponder={() => true}
+      onMoveShouldSetResponder={() => true}
+      onResponderGrant={(event) => applyTouch(event.nativeEvent.locationX)}
+      onResponderMove={(event) => applyTouch(event.nativeEvent.locationX)}
+    >
+      <View style={[styles.readerProgressTrack, { backgroundColor: trackColor }]}>
+        <View
+          style={[
+            styles.readerProgressFill,
+            { width: `${Math.round(clamped * 100)}%` },
+          ]}
+        />
+      </View>
+      <View
+        style={[
+          styles.scrubberThumb,
+          { left: `${Math.round(clamped * 1000) / 10}%` },
+        ]}
+        pointerEvents="none"
+      />
+    </View>
+  );
+}
+
 export default function ReaderScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const params = useLocalSearchParams<{
     chapterId: string;
     workId?: string | string[];
+    paragraphIndex?: string | string[];
   }>();
   const rawChapterId = params.chapterId;
   const chapterId = Array.isArray(rawChapterId) ? rawChapterId[0] : rawChapterId;
   const workIdParam = Array.isArray(params.workId)
     ? params.workId[0]
     : params.workId;
+  const rawParagraphParam = Array.isArray(params.paragraphIndex)
+    ? params.paragraphIndex[0]
+    : params.paragraphIndex;
+  const parsedParagraphParam = useMemo(() => {
+    if (rawParagraphParam === undefined) return null;
+    const n = Number.parseInt(rawParagraphParam, 10);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }, [rawParagraphParam]);
 
   const theme = useReaderStore((s) => s.theme);
   const oledNight = useReaderStore((s) => s.oledNight);
   const fontFamily = useReaderStore((s) => s.fontFamily);
   const fontSize = useReaderStore((s) => s.fontSize);
   const lineSpacing = useReaderStore((s) => s.lineSpacing);
+  const textAlign = useReaderStore((s) => s.textAlign);
+  const margins = useReaderStore((s) => s.margins);
+  const paragraphSpacing = useReaderStore((s) => s.paragraphSpacing);
+  const paragraphIndent = useReaderStore((s) => s.paragraphIndent);
+  const useSystemBrightness = useReaderStore((s) => s.useSystemBrightness);
   const brightness = useReaderStore((s) => s.brightness);
   const readingMode = useReaderStore((s) => s.readingMode);
+  const showInlineComments = useReaderStore((s) => s.showInlineComments);
+  const autoExpandNotes = useReaderStore((s) => s.autoExpandNotes);
+  const autoScrollSpeed = useReaderStore((s) => s.autoScrollSpeed);
   const setTheme = useReaderStore((s) => s.setTheme);
+  const setAutoScrollSpeed = useReaderStore((s) => s.setAutoScrollSpeed);
+
   const palette = useMemo(() => getReaderPalette(theme, oledNight), [theme, oledNight]);
+  const horizontalMargin = MARGIN_PX[margins];
+  const paragraphGap = PARAGRAPH_GAP_PX[paragraphSpacing];
 
   const [work, setWork] = useState<UnifiedWork | null>(null);
   const [chapter, setChapter] = useState<UnifiedChapter | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [offline, setOffline] = useState(false);
 
   const [chromeVisible, setChromeVisible] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
+  const [tocTab, setTocTab] = useState<"chapters" | "bookmarks">("chapters");
   const [downloadedIds, setDownloadedIds] = useState<Set<string>>(new Set());
+  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  const [autoScrolling, setAutoScrolling] = useState(false);
 
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentsTitle, setCommentsTitle] = useState("Comments");
@@ -153,6 +278,7 @@ export default function ReaderScreen() {
   const scrollOffsetRef = useRef(0);
   const maxScrollRef = useRef(0);
   const pendingRestoreRef = useRef<{ scrollOffset: number; pageIndex: number } | null>(null);
+  const pendingJumpParagraphRef = useRef<number | null>(null);
   const restoredRef = useRef(false);
   const chapterRef = useRef<UnifiedChapter | null>(null);
   const workRef = useRef<UnifiedWork | null>(null);
@@ -161,9 +287,15 @@ export default function ReaderScreen() {
   const pagesRef = useRef<ReaderPage[]>([]);
   const readingModeRef = useRef(readingMode);
   const paragraphHeightsRef = useRef<number[]>([]);
+  const paragraphYsRef = useRef<number[]>([]);
+  const headerHeightRef = useRef(0);
+  const paragraphGapRef = useRef(paragraphGap);
   const commentsAbortRef = useRef<AbortController | null>(null);
   const scrollAnchorRef = useRef(0);
   const pendingSyncToPagingRef = useRef(false);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextTapRef = useRef(false);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   chapterRef.current = chapter;
   workRef.current = work;
@@ -171,6 +303,22 @@ export default function ReaderScreen() {
   pageIndexRef.current = pageIndex;
   readingModeRef.current = readingMode;
   paragraphHeightsRef.current = paragraphHeights;
+  headerHeightRef.current = headerHeight;
+  paragraphGapRef.current = paragraphGap;
+
+  const flashStatus = useCallback((message: string) => {
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    setStatusMessage(message);
+    statusTimerRef.current = setTimeout(() => {
+      setStatusMessage(null);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    };
+  }, []);
 
   const persistProgress = useCallback(async () => {
     // Snapshot everything synchronously: chapter navigation may swap refs
@@ -180,7 +328,8 @@ export default function ReaderScreen() {
     if (!currentChapter) return;
     const totalParts = currentWork?.chapters.length || currentWork?.stats.parts || 1;
     const heights = paragraphHeightsRef.current;
-    const totalHeight = heights.reduce((sum, h) => sum + h + PARAGRAPH_GAP, 0);
+    const gap = paragraphGapRef.current;
+    const totalHeight = heights.reduce((sum, h) => sum + h + gap, 0);
     const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
     let withinChapter = 0;
     if (readingModeRef.current === "paging" && pagesRef.current.length > 0) {
@@ -228,12 +377,18 @@ export default function ReaderScreen() {
       setError(null);
       setChapter(null);
       setWork(null);
-      setOffline(false);
+      setAutoScrolling(false);
+      setSearchOpen(false);
+      setSearchQuery("");
+      setActiveMatchIdx(0);
       restoredRef.current = false;
       pendingRestoreRef.current = null;
+      pendingJumpParagraphRef.current = parsedParagraphParam;
       pendingSyncToPagingRef.current = false;
       scrollOffsetRef.current = 0;
       maxScrollRef.current = 0;
+      scrollAnchorRef.current = 0;
+      paragraphYsRef.current = [];
       setChapterProgress(0);
       setPageIndex(0);
       setMeasurePass(false);
@@ -277,25 +432,32 @@ export default function ReaderScreen() {
           setLoading(false);
           return;
         }
-      } else {
-        setOffline(true);
       }
 
       if (cancelled || !loaded) return;
       setChapter(loaded);
       setParagraphHeights(new Array(loaded.paragraphs.length).fill(0));
+      paragraphYsRef.current = new Array(loaded.paragraphs.length).fill(0);
 
       try {
-        const record = await getWorkById(loaded.workId);
+        const [record, loadedBookmarks] = await Promise.all([
+          getWorkById(loaded.workId),
+          getBookmarksForWork(loaded.workId).catch(() => []),
+        ]);
+        if (!cancelled) {
+          setBookmarks(loadedBookmarks);
+        }
         if (!cancelled && record) {
           setWork(record.work);
           const progress = await getReadingProgress(loaded.workId);
           if (!cancelled && progress && progress.chapterId === loaded.id) {
             setVoted(progress.voted);
-            pendingRestoreRef.current = {
-              scrollOffset: progress.scrollOffset,
-              pageIndex: progress.pageIndex,
-            };
+            if (parsedParagraphParam === null) {
+              pendingRestoreRef.current = {
+                scrollOffset: progress.scrollOffset,
+                pageIndex: progress.pageIndex,
+              };
+            }
           }
           const ids = await getDownloadedChapterIds(loaded.workId);
           if (!cancelled) setDownloadedIds(new Set(ids));
@@ -312,7 +474,7 @@ export default function ReaderScreen() {
       controller.abort();
       commentsAbortRef.current?.abort();
     };
-  }, [chapterId, workIdParam]);
+  }, [chapterId, workIdParam, parsedParagraphParam]);
 
   // Persist position every 3s and on unmount.
   useEffect(() => {
@@ -325,15 +487,18 @@ export default function ReaderScreen() {
     };
   }, [persistProgress]);
 
-  // Reader-owned screen brightness; restore system brightness on exit.
-  // shortcut: setBrightnessAsync is app-global on some platforms; upgrade to
-  // an in-app dim overlay if users report system brightness side effects.
+  // Reader-owned screen brightness (or system brightness when Auto is enabled).
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
         if (!(await Brightness.isAvailableAsync())) return;
-        if (active) await Brightness.setBrightnessAsync(brightness);
+        if (!active) return;
+        if (useSystemBrightness) {
+          await Brightness.restoreSystemBrightnessAsync();
+        } else {
+          await Brightness.setBrightnessAsync(brightness);
+        }
       } catch {
         // Brightness control is optional (permission denied / unsupported).
       }
@@ -341,7 +506,7 @@ export default function ReaderScreen() {
     return () => {
       active = false;
     };
-  }, [brightness]);
+  }, [brightness, useSystemBrightness]);
 
   useEffect(() => {
     return () => {
@@ -365,22 +530,31 @@ export default function ReaderScreen() {
     }
   }, [readingMode, measurePass, chapter, contentWidth]);
 
-  // Re-measure when typography changes invalidate cached heights.
+  // Re-measure when typography or layout options invalidate cached heights.
   useEffect(() => {
     setParagraphHeights((prev) => prev.map(() => 0));
     setMeasurePass(readingMode === "paging");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fontSize, fontFamily, lineSpacing, contentWidth]);
+  }, [
+    fontSize,
+    fontFamily,
+    lineSpacing,
+    textAlign,
+    paragraphSpacing,
+    paragraphIndent,
+    showInlineComments,
+    contentWidth,
+  ]);
 
   const pages = useMemo(() => {
-    const pageHeight = viewport.height - 32;
+    const pageHeight = viewport.height;
     if (readingMode !== "paging" || pageHeight <= 0 || !heightsMeasured) {
       return [];
     }
     return buildPages(
       paragraphHeights,
       pageHeight,
-      PARAGRAPH_GAP,
+      paragraphGap,
       pageHeight - headerHeight,
       pageHeight - footerHeight,
     );
@@ -389,6 +563,7 @@ export default function ReaderScreen() {
     paragraphHeights,
     viewport.height,
     heightsMeasured,
+    paragraphGap,
     headerHeight,
     footerHeight,
   ]);
@@ -398,8 +573,11 @@ export default function ReaderScreen() {
   const safePageIndex = clampPageIndex(pageIndex, pages.length);
 
   const measureParagraph = useCallback(
-    (index: number, event: LayoutChangeEvent) => {
-      const height = event.nativeEvent.layout.height;
+    (index: number, event: LayoutChangeEvent, isMeasurementLayer: boolean) => {
+      const { height, y } = event.nativeEvent.layout;
+      if (!isMeasurementLayer && readingModeRef.current === "scroll") {
+        paragraphYsRef.current[index] = y;
+      }
       setParagraphHeights((prev) => {
         if (prev[index] === height) return prev;
         const next = [...prev];
@@ -410,9 +588,58 @@ export default function ReaderScreen() {
     [],
   );
 
-  // Restore saved position once content width is known (scroll mode).
+  const computeParagraphScrollY = useCallback((targetIndex: number): number => {
+    const directY = paragraphYsRef.current[targetIndex];
+    if (typeof directY === "number" && directY > 0) return directY;
+    const heights = paragraphHeightsRef.current;
+    const gap = paragraphGapRef.current;
+    let offset = headerHeightRef.current > 0 ? headerHeightRef.current + 24 : 0;
+    for (let i = 0; i < targetIndex && i < heights.length; i++) {
+      offset += (heights[i] ?? 0) + gap;
+    }
+    return offset;
+  }, []);
+
+  const jumpToParagraph = useCallback(
+    (paragraphIndex: number, animated = true) => {
+      if (readingModeRef.current === "paging") {
+        const list = pagesRef.current;
+        if (list.length > 0) {
+          setPageIndex(clampPageIndex(pageIndexOfParagraph(list, paragraphIndex), list.length));
+        }
+        return;
+      }
+      const targetY = Math.max(0, computeParagraphScrollY(paragraphIndex) - 24);
+      scrollOffsetRef.current = targetY;
+      scrollAnchorRef.current = paragraphIndex;
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: targetY, animated });
+      });
+    },
+    [computeParagraphScrollY],
+  );
+
+  // Restore saved position or jump to requested bookmark paragraph once content width is known.
   useEffect(() => {
     if (restoredRef.current || !chapter || contentWidth <= 0) return;
+    const jumpTarget = pendingJumpParagraphRef.current;
+    if (jumpTarget !== null) {
+      if (readingMode === "paging") {
+        if (pages.length === 0) return;
+        restoredRef.current = true;
+        pendingJumpParagraphRef.current = null;
+        setPageIndex(clampPageIndex(pageIndexOfParagraph(pages, jumpTarget), pages.length));
+        return;
+      }
+      if (paragraphHeights.length > 0 && paragraphHeights[jumpTarget] === 0 && jumpTarget > 0) {
+        return;
+      }
+      restoredRef.current = true;
+      pendingJumpParagraphRef.current = null;
+      jumpToParagraph(jumpTarget, false);
+      return;
+    }
+
     const pending = pendingRestoreRef.current;
     restoredRef.current = true;
     if (!pending) return;
@@ -421,14 +648,12 @@ export default function ReaderScreen() {
       return;
     }
     if (pending.scrollOffset > 0) {
-      // Wait a frame so measured content exists before restoring offset.
       requestAnimationFrame(() => {
         scrollRef.current?.scrollTo({ y: pending.scrollOffset, animated: false });
         scrollOffsetRef.current = pending.scrollOffset;
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapter, contentWidth]);
+  }, [chapter, contentWidth, pages, paragraphHeights, readingMode, jumpToParagraph]);
 
   // Mode switches: carry the reading position across scroll <-> paging.
   const prevModeRef = useRef(readingMode);
@@ -436,26 +661,23 @@ export default function ReaderScreen() {
     if (prevModeRef.current === readingMode) return;
     const from = prevModeRef.current;
     prevModeRef.current = readingMode;
+    if (readingMode !== "scroll") setAutoScrolling(false);
     if (!chapter || !restoredRef.current) return;
     if (from === "scroll" && readingMode === "paging") {
       pendingSyncToPagingRef.current = true;
     } else if (from === "paging" && readingMode === "scroll") {
       pendingSyncToPagingRef.current = false;
-      const heights = paragraphHeightsRef.current;
       const lastPages = pagesRef.current;
       const page = lastPages[clampPageIndex(pageIndexRef.current, lastPages.length)];
       if (page) {
-        let offset = 0;
-        for (let i = 0; i < page.startIndex && i < heights.length; i++) {
-          offset += (heights[i] ?? 0) + PARAGRAPH_GAP;
-        }
+        const offset = computeParagraphScrollY(page.startIndex);
         scrollOffsetRef.current = offset;
         requestAnimationFrame(() => {
           scrollRef.current?.scrollTo({ y: offset, animated: false });
         });
       }
     }
-  }, [readingMode, chapter]);
+  }, [readingMode, chapter, computeParagraphScrollY]);
 
   useEffect(() => {
     if (
@@ -473,6 +695,41 @@ export default function ReaderScreen() {
     }
   }, [readingMode, pages]);
 
+  // Auto-scroll loop (Scroll mode only).
+  useEffect(() => {
+    if (!autoScrolling || readingMode !== "scroll" || !chapter) return;
+    setChromeVisible(false);
+    let rafId = 0;
+    let lastTs: number | null = null;
+    let active = true;
+
+    const tick = (ts: number) => {
+      if (!active) return;
+      if (lastTs !== null) {
+        const dtSec = Math.min(0.1, (ts - lastTs) / 1000);
+        const deltaY = dtSec * AUTO_SCROLL_BASE_PX_PER_SEC * autoScrollSpeed;
+        const nextY = scrollOffsetRef.current + deltaY;
+        const maxY = maxScrollRef.current;
+        if (maxY > 0 && nextY >= maxY) {
+          scrollOffsetRef.current = maxY;
+          scrollRef.current?.scrollTo({ y: maxY, animated: false });
+          setAutoScrolling(false);
+          return;
+        }
+        scrollOffsetRef.current = nextY;
+        scrollRef.current?.scrollTo({ y: nextY, animated: false });
+      }
+      lastTs = ts;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      active = false;
+      cancelAnimationFrame(rafId);
+    };
+  }, [autoScrolling, autoScrollSpeed, readingMode, chapter]);
+
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -485,13 +742,13 @@ export default function ReaderScreen() {
       if (maxScroll > 0) {
         setChapterProgress(Math.max(0, Math.min(1, contentOffset.y / maxScroll)));
       }
-      // Keep the paging anchor roughly in sync so mode switches land nearby.
       const heights = paragraphHeightsRef.current;
+      const gap = paragraphGapRef.current;
       if (heights.length > 0) {
-        let acc = 0;
+        let acc = headerHeightRef.current;
         let anchor = 0;
         for (let i = 0; i < heights.length; i++) {
-          acc += (heights[i] ?? 0) + PARAGRAPH_GAP;
+          acc += (heights[i] ?? 0) + gap;
           if (acc > scrollOffsetRef.current) {
             anchor = i;
             break;
@@ -500,24 +757,35 @@ export default function ReaderScreen() {
         }
         scrollAnchorRef.current = anchor;
       }
-      if (chromeVisible) setChromeVisible(false);
+      if (chromeVisible && !searchOpen) setChromeVisible(false);
     },
-    [chromeVisible],
+    [chromeVisible, searchOpen],
   );
 
   const toggleChrome = useCallback(() => {
+    if (autoScrolling) {
+      setAutoScrolling(false);
+      return;
+    }
     setChromeVisible((visible) => !visible);
-  }, []);
+  }, [autoScrolling]);
 
   const goToChapter = useCallback(
-    (targetId: string | undefined) => {
+    (targetId: string | undefined, targetParagraph?: number) => {
       if (!targetId || !chapter) return;
-      // Save the outgoing chapter's position before the route param swap.
+      setAutoScrolling(false);
       void persistProgress();
       setTocOpen(false);
       router.replace({
         pathname: "/reader/[chapterId]",
-        params: { chapterId: targetId, workId: chapter.workId },
+        params:
+          targetParagraph !== undefined
+            ? {
+                chapterId: targetId,
+                workId: chapter.workId,
+                paragraphIndex: String(targetParagraph),
+              }
+            : { chapterId: targetId, workId: chapter.workId },
       });
     },
     [chapter, persistProgress, router],
@@ -527,8 +795,6 @@ export default function ReaderScreen() {
     async (paragraph?: UnifiedParagraph) => {
       const currentChapter = chapterRef.current;
       if (!currentChapter) return;
-      // Derive the upstream work id from the chapter itself so comments work
-      // even when the work record was never saved to the local library.
       const parsedWork = parseWorkId(currentChapter.workId);
       if (!parsedWork) return;
       commentsAbortRef.current?.abort();
@@ -577,17 +843,218 @@ export default function ReaderScreen() {
   }, [theme, setTheme]);
 
   const handleBack = useCallback(() => {
+    setAutoScrolling(false);
     void persistProgress();
     if (work) void setWorkUnreadFlag(work.id, false).catch(() => undefined);
     router.back();
   }, [persistProgress, router, work]);
 
-  const totalParts = work?.chapters.length || work?.stats.parts || 1;
+  // Search in chapter.
+  const searchMatches = useMemo(
+    () => (searchOpen ? findParagraphMatches(paragraphs, searchQuery) : []),
+    [searchOpen, paragraphs, searchQuery],
+  );
+  const safeMatchIdx =
+    searchMatches.length > 0
+      ? Math.max(0, Math.min(searchMatches.length - 1, activeMatchIdx))
+      : 0;
+  const activeMatch = searchMatches[safeMatchIdx];
 
-  const renderParagraph = (paragraph: UnifiedParagraph, index: number) => (
+  useEffect(() => {
+    if (!searchOpen) return;
+    setActiveMatchIdx(0);
+    const first = searchMatches[0];
+    if (first) jumpToParagraph(first.paragraphIndex);
+    // Only auto-jump on query/results update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, searchOpen]);
+
+  const stepSearchMatch = useCallback(
+    (delta: number) => {
+      if (searchMatches.length === 0) return;
+      const nextIdx =
+        (safeMatchIdx + delta + searchMatches.length) % searchMatches.length;
+      setActiveMatchIdx(nextIdx);
+      const match = searchMatches[nextIdx];
+      if (match) jumpToParagraph(match.paragraphIndex);
+    },
+    [searchMatches, safeMatchIdx, jumpToParagraph],
+  );
+
+  const toggleSearch = useCallback(() => {
+    setSearchOpen((prev) => {
+      if (prev) {
+        setSearchQuery("");
+        setActiveMatchIdx(0);
+        return false;
+      }
+      setChromeVisible(true);
+      setAutoScrolling(false);
+      return true;
+    });
+  }, []);
+
+  // Bookmarks.
+  const currentPage = pages[safePageIndex];
+  const currentParagraphIndex =
+    readingMode === "paging"
+      ? (currentPage?.startIndex ?? 0)
+      : scrollAnchorRef.current;
+
+  const matchingBookmark = useMemo(() => {
+    if (!chapter) return undefined;
+    return bookmarks.find(
+      (b) =>
+        b.chapterId === chapter.id &&
+        b.paragraphIndex === currentParagraphIndex,
+    );
+  }, [bookmarks, chapter, currentParagraphIndex]);
+
+  const handleToggleBookmark = useCallback(async () => {
+    if (!chapter) return;
+    try {
+      if (matchingBookmark) {
+        await deleteBookmark(matchingBookmark.id);
+        setBookmarks((prev) => prev.filter((b) => b.id !== matchingBookmark.id));
+        flashStatus("Bookmark removed");
+        return;
+      }
+      const created = await addBookmark({
+        workId: chapter.workId,
+        chapterId: chapter.id,
+        chapterTitle: chapter.title,
+        chapterIndex: chapter.index,
+        paragraphIndex: currentParagraphIndex,
+        scrollOffset: scrollOffsetRef.current,
+        excerpt: buildBookmarkExcerpt(
+          paragraphs[currentParagraphIndex],
+          chapter.title,
+        ),
+      });
+      setBookmarks((prev) => [created, ...prev]);
+      flashStatus("Bookmark saved");
+    } catch {
+      flashStatus("Could not save bookmark");
+    }
+  }, [chapter, matchingBookmark, currentParagraphIndex, paragraphs, flashStatus]);
+
+  const handleDeleteBookmark = useCallback(async (id: string) => {
+    try {
+      await deleteBookmark(id);
+      setBookmarks((prev) => prev.filter((b) => b.id !== id));
+    } catch {
+      // Non-fatal.
+    }
+  }, []);
+
+  const handleSelectBookmark = useCallback(
+    (bm: BookmarkRecord) => {
+      setTocOpen(false);
+      setChromeVisible(false);
+      if (chapter && bm.chapterId === chapter.id) {
+        jumpToParagraph(bm.paragraphIndex);
+        return;
+      }
+      goToChapter(bm.chapterId, bm.paragraphIndex);
+    },
+    [chapter, jumpToParagraph, goToChapter],
+  );
+
+  // Paging tap & swipe navigation.
+  const goPrevPageOrChapter = useCallback(() => {
+    if (safePageIndex > 0) setPageIndex(safePageIndex - 1);
+    else if (chapter?.prevChapterId) goToChapter(chapter.prevChapterId);
+  }, [safePageIndex, chapter?.prevChapterId, goToChapter]);
+
+  const goNextPageOrChapter = useCallback(() => {
+    if (safePageIndex < pages.length - 1) setPageIndex(safePageIndex + 1);
+    else if (chapter?.nextChapterId) goToChapter(chapter.nextChapterId);
+  }, [safePageIndex, pages.length, chapter?.nextChapterId, goToChapter]);
+
+  const handlePageTouchStart = useCallback((event: GestureResponderEvent) => {
+    swipeStartRef.current = {
+      x: event.nativeEvent.pageX,
+      y: event.nativeEvent.pageY,
+    };
+  }, []);
+
+  const handlePageTouchEnd = useCallback(
+    (event: GestureResponderEvent) => {
+      const start = swipeStartRef.current;
+      swipeStartRef.current = null;
+      if (!start) return;
+      const dx = event.nativeEvent.pageX - start.x;
+      const dy = event.nativeEvent.pageY - start.y;
+      const direction = computeHorizontalSwipeDirection(dx, dy);
+      if (!direction) return;
+      suppressNextTapRef.current = true;
+      setTimeout(() => {
+        suppressNextTapRef.current = false;
+      }, 150);
+      if (direction === "next") goNextPageOrChapter();
+      else goPrevPageOrChapter();
+    },
+    [goNextPageOrChapter, goPrevPageOrChapter],
+  );
+
+  const handlePageTap = useCallback(
+    (event: GestureResponderEvent) => {
+      if (suppressNextTapRef.current) {
+        suppressNextTapRef.current = false;
+        return;
+      }
+      const x = event.nativeEvent.pageX;
+      const width = windowWidth > 0 ? windowWidth : 360;
+      if (x < width * 0.3) goPrevPageOrChapter();
+      else if (x > width * 0.7) goNextPageOrChapter();
+      else toggleChrome();
+    },
+    [windowWidth, goPrevPageOrChapter, goNextPageOrChapter, toggleChrome],
+  );
+
+  const handleScrub = useCallback(
+    (fraction: number) => {
+      const clamped = Math.max(0, Math.min(1, fraction));
+      if (readingMode === "paging") {
+        if (pages.length > 0) {
+          setPageIndex(
+            clampPageIndex(Math.round(clamped * (pages.length - 1)), pages.length),
+          );
+        }
+        return;
+      }
+      const maxY = maxScrollRef.current;
+      if (maxY <= 0) return;
+      const nextY = clamped * maxY;
+      scrollOffsetRef.current = nextY;
+      setChapterProgress(clamped);
+      scrollRef.current?.scrollTo({ y: nextY, animated: false });
+    },
+    [readingMode, pages.length],
+  );
+
+  const totalParts = work?.chapters.length || work?.stats.parts || 1;
+  const chapterWords = useMemo(
+    () => chapter?.wordCount ?? countChapterWords(paragraphs),
+    [chapter?.wordCount, paragraphs],
+  );
+  const currentFraction =
+    readingMode === "paging" && pages.length > 0
+      ? (safePageIndex + 1) / pages.length
+      : chapterProgress;
+  const minutesLeft = estimateReadingMinutesLeft(chapterWords, currentFraction);
+  const timeLeftLabel = formatReadingTimeLeft(minutesLeft);
+  const isNight = theme === "night";
+
+  const renderParagraph = (
+    paragraph: UnifiedParagraph,
+    index: number,
+    isMeasurementLayer = false,
+  ) => (
     <View
-      key={paragraph.paragraphId ?? `p-${index}`}
-      onLayout={(event) => measureParagraph(index, event)}
+      key={`${isMeasurementLayer ? "m" : "p"}-${paragraph.paragraphId ?? index}`}
+      style={{ marginBottom: paragraphGap }}
+      onLayout={(event) => measureParagraph(index, event, isMeasurementLayer)}
     >
       <ReaderParagraph
         paragraph={paragraph}
@@ -596,6 +1063,11 @@ export default function ReaderScreen() {
         fontFamily={fontFamily}
         lineSpacing={lineSpacing}
         contentWidth={contentWidth}
+        textAlign={textAlign}
+        paragraphIndent={paragraphIndent}
+        showInlineComments={showInlineComments}
+        highlightQuery={searchOpen ? searchQuery : undefined}
+        isActiveMatch={activeMatch?.paragraphIndex === index}
         onCommentsPress={(p) => void openComments(p)}
       />
     </View>
@@ -616,6 +1088,7 @@ export default function ReaderScreen() {
           html={chapter.startNotes}
           palette={palette}
           fontSize={fontSize}
+          defaultExpanded={autoExpandNotes}
         />
       ) : null}
     </View>
@@ -632,6 +1105,7 @@ export default function ReaderScreen() {
           html={chapter.endNotes}
           palette={palette}
           fontSize={fontSize}
+          defaultExpanded={autoExpandNotes}
         />
       ) : null}
       <View style={styles.endBlock}>
@@ -664,8 +1138,6 @@ export default function ReaderScreen() {
     </View>
   ) : null;
 
-  const currentPage = pages[safePageIndex];
-
   // Hidden measurement pass: lay out the entire chapter off-screen so every
   // paragraph reports a real height before paging splits it.
   const measurementLayer =
@@ -675,14 +1147,38 @@ export default function ReaderScreen() {
         pointerEvents="none"
       >
         {chapterHeader}
-        {paragraphs.map((p, i) => renderParagraph(p, i))}
+        {paragraphs.map((p, i) => renderParagraph(p, i, true))}
         {chapterFooter}
       </View>
     ) : null;
 
+  const modalSurface = isNight
+    ? {
+        bg: oledNight ? "#0B0B0B" : "#181818",
+        border: "#3A3A3A",
+        text: "#E2E2E2",
+        muted: "#8E8E8E",
+        pressed: "#262626",
+      }
+    : {
+        bg: TOKENS.colors.bgPrimary,
+        border: TOKENS.colors.borderHairline,
+        text: TOKENS.colors.textPrimary,
+        muted: TOKENS.colors.textMuted,
+        pressed: TOKENS.colors.bgSectionBand,
+      };
+
+  const scrollPadTop = Math.max(insets.top + 12, 24);
+  const pagePadTop = Math.max(insets.top + 8, 16);
+  const pagePadBottom = Math.max(insets.bottom + 22, 32);
+
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg }]}>
-      <StatusBar hidden={!chromeVisible} style={theme === "night" ? "light" : "dark"} animated />
+      <StatusBar
+        hidden={!chromeVisible}
+        style={isNight ? "light" : "dark"}
+        animated
+      />
 
       {loading ? (
         <View style={styles.centerBox}>
@@ -711,64 +1207,85 @@ export default function ReaderScreen() {
         </View>
       ) : readingMode === "paging" ? (
         <View
-          style={styles.pageContainer}
-          onLayout={(event) =>
-            setViewport({
-              width: event.nativeEvent.layout.width,
-              height: event.nativeEvent.layout.height,
-            })
-          }
+          style={[
+            styles.pageContainer,
+            {
+              paddingLeft: horizontalMargin + insets.left,
+              paddingRight: horizontalMargin + insets.right,
+              paddingTop: pagePadTop,
+              paddingBottom: pagePadBottom,
+            },
+          ]}
+          onTouchStart={handlePageTouchStart}
+          onTouchEnd={handlePageTouchEnd}
         >
           {paragraphs.length === 0 ? (
             <ScrollView
               style={styles.pageInner}
               contentContainerStyle={styles.pageInnerContent}
               showsVerticalScrollIndicator={false}
-              onLayout={(e) => setContentWidth(e.nativeEvent.layout.width)}
+              onLayout={(e) => {
+                setContentWidth(e.nativeEvent.layout.width);
+                setViewport({
+                  width: e.nativeEvent.layout.width,
+                  height: e.nativeEvent.layout.height,
+                });
+              }}
             >
-              {chapterHeader}
-              <Text style={[styles.emptyChapterText, { color: palette.secondary }]}>
-                No readable text in this chapter.
-              </Text>
-              {chapterFooter}
+              <Pressable style={styles.pagePressInner} onPress={handlePageTap}>
+                {chapterHeader}
+                <Text style={[styles.emptyChapterText, { color: palette.secondary }]}>
+                  No readable text in this chapter.
+                </Text>
+                {chapterFooter}
+              </Pressable>
             </ScrollView>
           ) : currentPage ? (
             <ScrollView
               style={styles.pageInner}
               contentContainerStyle={styles.pageInnerContent}
               showsVerticalScrollIndicator={false}
-              onLayout={(e) => setContentWidth(e.nativeEvent.layout.width)}
+              onLayout={(e) => {
+                setContentWidth(e.nativeEvent.layout.width);
+                setViewport({
+                  width: e.nativeEvent.layout.width,
+                  height: e.nativeEvent.layout.height,
+                });
+              }}
             >
-              {safePageIndex === 0 ? chapterHeader : null}
-              {paragraphs
-                .slice(currentPage.startIndex, currentPage.endIndex + 1)
-                .map((p, i) => renderParagraph(p, currentPage.startIndex + i))}
-              {safePageIndex === pages.length - 1 ? chapterFooter : null}
+              <Pressable style={styles.pagePressInner} onPress={handlePageTap}>
+                {safePageIndex === 0 ? chapterHeader : null}
+                {paragraphs
+                  .slice(currentPage.startIndex, currentPage.endIndex + 1)
+                  .map((p, i) => renderParagraph(p, currentPage.startIndex + i))}
+                {safePageIndex === pages.length - 1 ? chapterFooter : null}
+              </Pressable>
             </ScrollView>
           ) : (
             <View
               style={styles.pageInner}
-              onLayout={(e) => setContentWidth(e.nativeEvent.layout.width)}
+              onLayout={(e) => {
+                setContentWidth(e.nativeEvent.layout.width);
+                setViewport({
+                  width: e.nativeEvent.layout.width,
+                  height: e.nativeEvent.layout.height,
+                });
+              }}
             >
-              <ActivityIndicator color={TOKENS.colors.brandOrange} />
+              <View style={styles.pageLoadingCenter}>
+                <ActivityIndicator color={TOKENS.colors.brandOrange} />
+              </View>
             </View>
           )}
-          <Pressable
-            style={styles.pageTapLeft}
-            onPress={() => {
-              if (safePageIndex > 0) setPageIndex(safePageIndex - 1);
-              else if (chapter.prevChapterId) goToChapter(chapter.prevChapterId);
-            }}
-          />
-          <Pressable
-            style={styles.pageTapRight}
-            onPress={() => {
-              if (safePageIndex < pages.length - 1) setPageIndex(safePageIndex + 1);
-              else if (chapter.nextChapterId) goToChapter(chapter.nextChapterId);
-            }}
-          />
-          <Pressable style={styles.pageTapCenter} onPress={toggleChrome} />
-          <Text style={[styles.pageCounter, { color: palette.secondary }]}>
+          <Text
+            style={[
+              styles.pageCounter,
+              {
+                color: palette.secondary,
+                bottom: Math.max(insets.bottom + 4, 6),
+              },
+            ]}
+          >
             {safePageIndex + 1} / {Math.max(1, pages.length)}
           </Text>
           {measurementLayer}
@@ -778,18 +1295,24 @@ export default function ReaderScreen() {
           <ScrollView
             ref={scrollRef}
             style={styles.scroll}
-            contentContainerStyle={[
-              styles.scrollContent,
-              { paddingBottom: Math.max(insets.bottom, 24) + 48 },
-            ]}
+            contentContainerStyle={{
+              paddingLeft: horizontalMargin + insets.left,
+              paddingRight: horizontalMargin + insets.right,
+              paddingTop: scrollPadTop,
+              paddingBottom: Math.max(insets.bottom, 24) + 48,
+              flexGrow: 1,
+            }}
             onScroll={handleScroll}
+            onScrollBeginDrag={() => {
+              if (autoScrolling) setAutoScrolling(false);
+            }}
             scrollEventThrottle={64}
             showsVerticalScrollIndicator={false}
-            onLayout={(event) => setContentWidth(event.nativeEvent.layout.width)}
           >
             <Pressable
               onPress={toggleChrome}
-              style={{ width: contentWidth || undefined }}
+              style={styles.scrollInner}
+              onLayout={(event) => setContentWidth(event.nativeEvent.layout.width)}
             >
               {chapterHeader}
               {paragraphs.map((p, i) => renderParagraph(p, i))}
@@ -799,50 +1322,203 @@ export default function ReaderScreen() {
         </View>
       )}
 
+      {/* Compact auto-scroll bar: shown strictly while auto-scroll is active. */}
+      {autoScrolling && readingMode === "scroll" && chapter ? (
+        <View
+          style={[
+            styles.autoScrollBar,
+            {
+              bottom: Math.max(insets.bottom + 10, 14),
+              backgroundColor: palette.noteBg,
+              borderColor: palette.border,
+            },
+          ]}
+        >
+          <Pressable
+            onPress={() => setAutoScrollSpeed(autoScrollSpeed - 0.5)}
+            disabled={autoScrollSpeed <= MIN_AUTO_SCROLL_SPEED}
+            hitSlop={6}
+            style={styles.autoScrollBtn}
+            accessibilityLabel="Decrease auto-scroll speed"
+          >
+            <Text
+              style={[
+                styles.autoScrollBtnText,
+                {
+                  color:
+                    autoScrollSpeed <= MIN_AUTO_SCROLL_SPEED
+                      ? palette.border
+                      : palette.text,
+                },
+              ]}
+            >
+              −
+            </Text>
+          </Pressable>
+          <Text style={[styles.autoScrollSpeed, { color: palette.text }]}>
+            {autoScrollSpeed.toFixed(1)}x
+          </Text>
+          <Pressable
+            onPress={() => setAutoScrollSpeed(autoScrollSpeed + 0.5)}
+            disabled={autoScrollSpeed >= MAX_AUTO_SCROLL_SPEED}
+            hitSlop={6}
+            style={styles.autoScrollBtn}
+            accessibilityLabel="Increase auto-scroll speed"
+          >
+            <Text
+              style={[
+                styles.autoScrollBtnText,
+                {
+                  color:
+                    autoScrollSpeed >= MAX_AUTO_SCROLL_SPEED
+                      ? palette.border
+                      : palette.text,
+                },
+              ]}
+            >
+              +
+            </Text>
+          </Pressable>
+          <View style={[styles.autoScrollDivider, { backgroundColor: palette.border }]} />
+          <Pressable
+            onPress={() => setAutoScrolling(false)}
+            hitSlop={6}
+            style={styles.autoScrollPauseBtn}
+            accessibilityLabel="Pause auto-scroll"
+          >
+            <Pause size={14} color={TOKENS.colors.brandOrange} />
+          </Pressable>
+        </View>
+      ) : null}
+
       {/* Center-tap chrome overlay: slim top + bottom bars, zero persistent chrome. */}
       {chromeVisible && chapter ? (
         <View style={styles.chromeOverlay} pointerEvents="box-none">
-          <View
-            style={[
-              styles.topBar,
-              {
-                paddingTop: insets.top,
-                backgroundColor: palette.bg,
-                borderBottomWidth: theme === "night" ? StyleSheet.hairlineWidth : 2.5,
-                borderBottomColor:
-                  theme === "night" ? palette.border : TOKENS.colors.brandOrange,
-              },
-            ]}
-          >
-            <Pressable onPress={handleBack} hitSlop={8} style={styles.chromeButton}>
-              <ArrowLeft size={22} color={palette.text} />
-            </Pressable>
-            <View style={styles.topBarTitles}>
-              <Text style={[styles.topBarTitle, { color: palette.text }]} numberOfLines={1}>
-                {chapter.title}
-              </Text>
-              {work ? (
-                <Text style={[styles.topBarSubtitle, { color: palette.secondary }]} numberOfLines={1}>
-                  {work.title}
+          <View>
+            <View
+              style={[
+                styles.topBar,
+                {
+                  paddingTop: insets.top,
+                  backgroundColor: palette.bg,
+                  borderBottomWidth: isNight ? StyleSheet.hairlineWidth : 2.5,
+                  borderBottomColor: isNight
+                    ? palette.border
+                    : TOKENS.colors.brandOrange,
+                },
+              ]}
+            >
+              <Pressable onPress={handleBack} hitSlop={8} style={styles.chromeButton}>
+                <ArrowLeft size={22} color={palette.text} />
+              </Pressable>
+              <View style={styles.topBarTitles}>
+                <Text style={[styles.topBarTitle, { color: palette.text }]} numberOfLines={1}>
+                  {chapter.title}
                 </Text>
-              ) : null}
+                {work ? (
+                  <Text
+                    style={[styles.topBarSubtitle, { color: palette.secondary }]}
+                    numberOfLines={1}
+                  >
+                    {work.title}
+                  </Text>
+                ) : null}
+              </View>
+              <Pressable
+                onPress={toggleSearch}
+                hitSlop={8}
+                style={styles.chromeButton}
+                accessibilityLabel="Find in chapter"
+              >
+                <Search
+                  size={19}
+                  color={searchOpen ? TOKENS.colors.brandOrange : palette.text}
+                />
+              </Pressable>
+              <Pressable
+                onPress={() => setTocOpen(true)}
+                hitSlop={8}
+                style={styles.chromeButton}
+                accessibilityLabel="Table of contents and bookmarks"
+              >
+                <List size={20} color={palette.text} />
+              </Pressable>
+              <Pressable
+                onPress={() => setSettingsOpen(true)}
+                hitSlop={8}
+                style={styles.chromeButton}
+                accessibilityLabel="Reading settings"
+              >
+                <Text style={[styles.aaLabel, { color: palette.text }]}>Aa</Text>
+              </Pressable>
             </View>
-            <Pressable
-              onPress={() => setTocOpen(true)}
-              hitSlop={8}
-              style={styles.chromeButton}
-              accessibilityLabel="Table of contents"
-            >
-              <List size={20} color={palette.text} />
-            </Pressable>
-            <Pressable
-              onPress={() => setSettingsOpen(true)}
-              hitSlop={8}
-              style={styles.chromeButton}
-              accessibilityLabel="Reading settings"
-            >
-              <Text style={[styles.aaLabel, { color: palette.text }]}>Aa</Text>
-            </Pressable>
+
+            {searchOpen ? (
+              <View
+                style={[
+                  styles.searchStrip,
+                  {
+                    backgroundColor: palette.noteBg,
+                    borderBottomColor: palette.border,
+                  },
+                ]}
+              >
+                <Search size={15} color={palette.secondary} />
+                <TextInput
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                  placeholder="Find in chapter..."
+                  placeholderTextColor={palette.secondary}
+                  autoFocus
+                  returnKeyType="search"
+                  onSubmitEditing={() => stepSearchMatch(1)}
+                  style={[styles.searchInput, { color: palette.text }]}
+                />
+                <Text style={[styles.searchCount, { color: palette.secondary }]}>
+                  {searchMatches.length > 0
+                    ? `${safeMatchIdx + 1}/${searchMatches.length}`
+                    : searchQuery.trim()
+                      ? "0/0"
+                      : ""}
+                </Text>
+                <Pressable
+                  onPress={() => stepSearchMatch(-1)}
+                  disabled={searchMatches.length === 0}
+                  hitSlop={6}
+                  style={styles.searchNavBtn}
+                  accessibilityLabel="Previous match"
+                >
+                  <ChevronUp
+                    size={18}
+                    color={
+                      searchMatches.length > 0 ? palette.text : palette.border
+                    }
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() => stepSearchMatch(1)}
+                  disabled={searchMatches.length === 0}
+                  hitSlop={6}
+                  style={styles.searchNavBtn}
+                  accessibilityLabel="Next match"
+                >
+                  <ChevronDown
+                    size={18}
+                    color={
+                      searchMatches.length > 0 ? palette.text : palette.border
+                    }
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={toggleSearch}
+                  hitSlop={6}
+                  style={styles.searchNavBtn}
+                  accessibilityLabel="Close search"
+                >
+                  <X size={17} color={palette.secondary} />
+                </Pressable>
+              </View>
+            ) : null}
           </View>
 
           <View style={styles.chromeSpacer} pointerEvents="none" />
@@ -857,26 +1533,82 @@ export default function ReaderScreen() {
               },
             ]}
           >
-            <View style={styles.readerProgressTrack}>
-              <View
-                style={[
-                  styles.readerProgressFill,
-                  {
-                    width: `${Math.round(
-                      (readingMode === "paging" && pages.length > 0
-                        ? (safePageIndex + 1) / pages.length
-                        : chapterProgress) * 100,
-                    )}%`,
-                  },
-                ]}
-              />
-            </View>
-            <View style={styles.bottomBar}>
-              <Text style={[styles.partIndicator, { color: palette.secondary }]}>
+            <ProgressScrubber
+              fraction={currentFraction}
+              trackColor={isNight ? "#333333" : TOKENS.colors.progressTrackLight}
+              onScrub={handleScrub}
+            />
+            <View style={styles.bottomStatusRow}>
+              <Text
+                style={[styles.partIndicator, { color: palette.secondary }]}
+                numberOfLines={1}
+              >
                 {chapter.source === "ao3" ? "Chapter" : "Part"} {chapter.index + 1} of{" "}
                 {totalParts}
+                {readingMode === "paging" && pages.length > 0
+                  ? ` · Page ${safePageIndex + 1}/${pages.length}`
+                  : ` · ${Math.round(currentFraction * 100)}%`}
+                {` · ${statusMessage ?? timeLeftLabel}`}
               </Text>
+            </View>
+            <View style={styles.bottomBar}>
+              <View style={styles.chapterNavCluster}>
+                <Pressable
+                  onPress={() => goToChapter(chapter.prevChapterId)}
+                  disabled={!chapter.prevChapterId}
+                  hitSlop={8}
+                  style={styles.chromeButton}
+                  accessibilityLabel="Previous chapter"
+                >
+                  <ChevronLeft
+                    size={21}
+                    color={chapter.prevChapterId ? palette.text : palette.border}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() => goToChapter(chapter.nextChapterId)}
+                  disabled={!chapter.nextChapterId}
+                  hitSlop={8}
+                  style={styles.chromeButton}
+                  accessibilityLabel="Next chapter"
+                >
+                  <ChevronRight
+                    size={21}
+                    color={chapter.nextChapterId ? palette.text : palette.border}
+                  />
+                </Pressable>
+              </View>
               <View style={styles.bottomActions}>
+                {readingMode === "scroll" ? (
+                  <Pressable
+                    onPress={() => setAutoScrolling(true)}
+                    hitSlop={8}
+                    style={styles.chromeButton}
+                    accessibilityLabel="Start auto-scroll"
+                  >
+                    <Play size={19} color={palette.secondary} />
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => void handleToggleBookmark()}
+                  hitSlop={8}
+                  style={styles.chromeButton}
+                  accessibilityLabel={
+                    matchingBookmark ? "Remove bookmark" : "Bookmark position"
+                  }
+                >
+                  <Bookmark
+                    size={19}
+                    color={
+                      matchingBookmark
+                        ? TOKENS.colors.brandOrange
+                        : palette.secondary
+                    }
+                    fill={
+                      matchingBookmark ? TOKENS.colors.brandOrange : "transparent"
+                    }
+                  />
+                </Pressable>
                 <Pressable
                   onPress={handleVote}
                   hitSlop={8}
@@ -884,7 +1616,7 @@ export default function ReaderScreen() {
                   accessibilityLabel={voted ? "Remove vote" : "Vote"}
                 >
                   <Star
-                    size={20}
+                    size={19}
                     color={voted ? TOKENS.colors.brandOrange : palette.secondary}
                     fill={voted ? TOKENS.colors.brandOrange : "transparent"}
                   />
@@ -895,7 +1627,7 @@ export default function ReaderScreen() {
                   style={styles.chromeButton}
                   accessibilityLabel="Comments"
                 >
-                  <MessageCircle size={20} color={palette.secondary} />
+                  <MessageCircle size={19} color={palette.secondary} />
                 </Pressable>
                 <Pressable
                   onPress={cycleTheme}
@@ -903,7 +1635,11 @@ export default function ReaderScreen() {
                   style={styles.chromeButton}
                   accessibilityLabel="Toggle reading theme"
                 >
-                  <Sun size={20} color={palette.secondary} />
+                  {isNight ? (
+                    <Sun size={19} color={palette.secondary} />
+                  ) : (
+                    <Moon size={19} color={palette.secondary} />
+                  )}
                 </Pressable>
               </View>
             </View>
@@ -919,59 +1655,173 @@ export default function ReaderScreen() {
         comments={comments}
         loading={commentsLoading}
         error={commentsError}
+        nightMode={isNight}
         onClose={() => setCommentsOpen(false)}
       />
 
-      {/* Table of Contents modal */}
+      {/* Table of Contents & Bookmarks modal */}
       <Modal visible={tocOpen} transparent animationType="slide" onRequestClose={() => setTocOpen(false)}>
         <View style={styles.modalBackdrop}>
           <Pressable style={styles.modalDismiss} onPress={() => setTocOpen(false)} />
-          <View style={[styles.tocSheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Table of Contents</Text>
+          <View
+            style={[
+              styles.tocSheet,
+              {
+                backgroundColor: modalSurface.bg,
+                borderTopColor: modalSurface.border,
+                paddingBottom: Math.max(insets.bottom, 12),
+              },
+            ]}
+          >
+            <View style={[styles.sheetHeader, { borderBottomColor: modalSurface.border }]}>
+              <Text style={[styles.sheetTitle, { color: modalSurface.text }]}>
+                {tocTab === "chapters" ? "Table of Contents" : "Bookmarks"}
+              </Text>
               <Pressable onPress={() => setTocOpen(false)} hitSlop={10}>
-                <X size={20} color={TOKENS.colors.textPrimary} />
+                <X size={20} color={modalSurface.text} />
               </Pressable>
             </View>
-            <FlatList
-              data={work?.chapters ?? []}
-              keyExtractor={(ch) => ch.id}
-              ItemSeparatorComponent={() => <View style={styles.hairline} />}
-              ListEmptyComponent={
-                <Text style={styles.emptyTocText}>No chapter list available.</Text>
-              }
-              renderItem={({ item }) => {
-                const isCurrent = item.id === chapter?.id;
-                const isRead = chapter ? item.index < chapter.index : false;
-                const isOffline = downloadedIds.has(item.id);
-                return (
-                  <Pressable
-                    style={({ pressed }) => [styles.tocRow, pressed && styles.tocRowPressed]}
-                    onPress={() => goToChapter(item.id)}
-                  >
-                    <Text
-                      style={[
-                        styles.tocChapterTitle,
-                        isRead && styles.tocChapterRead,
-                        isCurrent && styles.tocChapterCurrent,
+            <View style={[styles.tocTabs, { borderBottomColor: modalSurface.border }]}>
+              <Pressable
+                style={[
+                  styles.tocTabBtn,
+                  tocTab === "chapters" && styles.tocTabBtnActive,
+                ]}
+                onPress={() => setTocTab("chapters")}
+              >
+                <Text
+                  style={[
+                    styles.tocTabLabel,
+                    {
+                      color:
+                        tocTab === "chapters"
+                          ? TOKENS.colors.completedTeal
+                          : modalSurface.muted,
+                    },
+                  ]}
+                >
+                  CHAPTERS
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.tocTabBtn,
+                  tocTab === "bookmarks" && styles.tocTabBtnActive,
+                ]}
+                onPress={() => setTocTab("bookmarks")}
+              >
+                <Text
+                  style={[
+                    styles.tocTabLabel,
+                    {
+                      color:
+                        tocTab === "bookmarks"
+                          ? TOKENS.colors.completedTeal
+                          : modalSurface.muted,
+                    },
+                  ]}
+                >
+                  BOOKMARKS ({bookmarks.length})
+                </Text>
+              </Pressable>
+            </View>
+
+            {tocTab === "chapters" ? (
+              <FlatList
+                data={work?.chapters ?? []}
+                keyExtractor={(ch) => ch.id}
+                ItemSeparatorComponent={() => (
+                  <View style={[styles.hairline, { backgroundColor: modalSurface.border }]} />
+                )}
+                ListEmptyComponent={
+                  <Text style={[styles.emptyTocText, { color: modalSurface.muted }]}>
+                    No chapter list available.
+                  </Text>
+                }
+                renderItem={({ item }) => {
+                  const isCurrent = item.id === chapter?.id;
+                  const isRead = chapter ? item.index < chapter.index : false;
+                  const isOffline = downloadedIds.has(item.id);
+                  return (
+                    <Pressable
+                      style={({ pressed }) => [
+                        styles.tocRow,
+                        pressed && { backgroundColor: modalSurface.pressed },
                       ]}
-                      numberOfLines={2}
+                      onPress={() => goToChapter(item.id)}
                     >
-                      {item.title}
-                    </Text>
-                    <View style={styles.tocIcons}>
-                      {item.isLocked ? <Lock size={13} color={TOKENS.colors.textMuted} /> : null}
-                      {isOffline ? (
-                        <View style={styles.offlineTick}>
-                          <Text style={styles.offlineTickText}>✓</Text>
-                        </View>
-                      ) : null}
-                      {isCurrent ? <ChevronRight size={16} color={TOKENS.colors.brandOrange} /> : null}
+                      <Text
+                        style={[
+                          styles.tocChapterTitle,
+                          { color: isRead ? modalSurface.muted : modalSurface.text },
+                          isCurrent && styles.tocChapterCurrent,
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {item.title}
+                      </Text>
+                      <View style={styles.tocIcons}>
+                        {item.isLocked ? <Lock size={13} color={modalSurface.muted} /> : null}
+                        {isOffline ? (
+                          <View style={styles.offlineTick}>
+                            <Text style={styles.offlineTickText}>✓</Text>
+                          </View>
+                        ) : null}
+                        {isCurrent ? <ChevronRight size={16} color={TOKENS.colors.brandOrange} /> : null}
+                      </View>
+                    </Pressable>
+                  );
+                }}
+              />
+            ) : (
+              <FlatList
+                data={bookmarks}
+                keyExtractor={(bm) => bm.id}
+                ItemSeparatorComponent={() => (
+                  <View style={[styles.hairline, { backgroundColor: modalSurface.border }]} />
+                )}
+                ListEmptyComponent={
+                  <Text style={[styles.emptyTocText, { color: modalSurface.muted }]}>
+                    No bookmarks yet. Tap the bookmark icon in the reader bar to save a spot.
+                  </Text>
+                }
+                renderItem={({ item }) => (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.bookmarkRow,
+                      pressed && { backgroundColor: modalSurface.pressed },
+                    ]}
+                    onPress={() => handleSelectBookmark(item)}
+                  >
+                    <View style={styles.bookmarkInfo}>
+                      <Text
+                        style={[styles.bookmarkTitle, { color: modalSurface.text }]}
+                        numberOfLines={1}
+                      >
+                        {item.chapterTitle}
+                      </Text>
+                      <Text
+                        style={[styles.bookmarkExcerpt, { color: modalSurface.muted }]}
+                        numberOfLines={2}
+                      >
+                        {item.excerpt}
+                      </Text>
+                      <Text style={[styles.bookmarkMeta, { color: modalSurface.muted }]}>
+                        {formatRelativeTime(item.createdAt)}
+                      </Text>
                     </View>
+                    <Pressable
+                      onPress={() => void handleDeleteBookmark(item.id)}
+                      hitSlop={10}
+                      style={styles.bookmarkDeleteBtn}
+                      accessibilityLabel="Delete bookmark"
+                    >
+                      <Trash2 size={16} color={modalSurface.muted} />
+                    </Pressable>
                   </Pressable>
-                );
-              }}
-            />
+                )}
+              />
+            )}
           </View>
         </View>
       </Modal>
@@ -1013,9 +1863,9 @@ const styles = StyleSheet.create({
   scroll: {
     flex: 1,
   },
-  scrollContent: {
-    paddingHorizontal: TOKENS.layout.readerHorizontalMargin,
-    paddingTop: 24,
+  scrollInner: {
+    width: "100%",
+    flexShrink: 1,
   },
   chapterHeader: {
     marginBottom: 24,
@@ -1093,8 +1943,6 @@ const styles = StyleSheet.create({
   },
   pageContainer: {
     flex: 1,
-    paddingHorizontal: TOKENS.layout.readerHorizontalMargin,
-    paddingVertical: 16,
   },
   pageInner: {
     flex: 1,
@@ -1102,38 +1950,59 @@ const styles = StyleSheet.create({
   pageInnerContent: {
     flexGrow: 1,
   },
+  pagePressInner: {
+    flexGrow: 1,
+    width: "100%",
+  },
+  pageLoadingCenter: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   measureLayer: {
     position: "absolute",
     top: 0,
     left: -10000,
     opacity: 0,
   },
-  pageTapLeft: {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: "25%",
-  },
-  pageTapRight: {
-    position: "absolute",
-    right: 0,
-    top: 0,
-    bottom: 0,
-    width: "25%",
-  },
-  pageTapCenter: {
-    position: "absolute",
-    left: "35%",
-    right: "35%",
-    top: "30%",
-    bottom: "30%",
-  },
   pageCounter: {
     position: "absolute",
-    bottom: 4,
     alignSelf: "center",
     fontSize: 10,
+  },
+  autoScrollBar: {
+    position: "absolute",
+    right: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 1,
+    borderRadius: TOKENS.radius.button,
+    paddingHorizontal: 6,
+    height: 34,
+    gap: 4,
+  },
+  autoScrollBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+  },
+  autoScrollBtnText: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  autoScrollSpeed: {
+    fontSize: 11,
+    fontWeight: "600",
+    minWidth: 28,
+    textAlign: "center",
+  },
+  autoScrollDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 16,
+    marginHorizontal: 2,
+  },
+  autoScrollPauseBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
   },
   chromeOverlay: {
     position: "absolute",
@@ -1149,7 +2018,7 @@ const styles = StyleSheet.create({
     minHeight: TOKENS.layout.topBarHeight,
     paddingHorizontal: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 4,
+    gap: 2,
   },
   topBarTitles: {
     flex: 1,
@@ -1170,37 +2039,80 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "600",
   },
+  searchStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 4,
+  },
+  searchCount: {
+    fontSize: 11,
+    fontWeight: "600",
+    minWidth: 32,
+    textAlign: "right",
+  },
+  searchNavBtn: {
+    padding: 4,
+  },
   chromeSpacer: {
     flex: 1,
   },
   bottomBarWrapper: {
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  scrubberTouchArea: {
+    height: 24,
+    justifyContent: "center",
+    marginHorizontal: 16,
+  },
   readerProgressTrack: {
     height: 3,
     width: "100%",
-    backgroundColor: TOKENS.colors.progressTrackLight,
     overflow: "hidden",
   },
   readerProgressFill: {
     height: "100%",
     backgroundColor: TOKENS.colors.completedTeal,
   },
+  scrubberThumb: {
+    position: "absolute",
+    marginLeft: -6,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: TOKENS.colors.completedTeal,
+  },
+  bottomStatusRow: {
+    paddingHorizontal: 16,
+    paddingBottom: 2,
+  },
   bottomBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    minHeight: 48,
-    paddingHorizontal: 16,
+    minHeight: 42,
+    paddingHorizontal: 12,
+  },
+  chapterNavCluster: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   partIndicator: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: "500",
   },
   bottomActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 6,
   },
   modalBackdrop: {
     flex: 1,
@@ -1211,10 +2123,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   tocSheet: {
-    backgroundColor: TOKENS.colors.bgPrimary,
     maxHeight: "75%",
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: TOKENS.colors.borderHairline,
   },
   sheetHeader: {
     flexDirection: "row",
@@ -1223,22 +2133,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 13,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: TOKENS.colors.borderHairline,
   },
   sheetTitle: {
     fontSize: 16,
     fontWeight: "700",
-    color: TOKENS.colors.textPrimary,
+  },
+  tocTabs: {
+    flexDirection: "row",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  tocTabBtn: {
+    flex: 1,
+    height: TOKENS.layout.subTabBarHeight,
+    alignItems: "center",
+    justifyContent: "center",
+    borderBottomWidth: 3,
+    borderBottomColor: "transparent",
+  },
+  tocTabBtnActive: {
+    borderBottomColor: TOKENS.colors.completedTeal,
+  },
+  tocTabLabel: {
+    ...TOKENS.typography.subTabLabel,
   },
   hairline: {
     height: StyleSheet.hairlineWidth,
-    backgroundColor: TOKENS.colors.borderHairline,
   },
   emptyTocText: {
     padding: 24,
     textAlign: "center",
-    color: TOKENS.colors.textSecondary,
     fontSize: 13,
+    lineHeight: 19,
   },
   tocRow: {
     flexDirection: "row",
@@ -1247,17 +2172,10 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     gap: 10,
   },
-  tocRowPressed: {
-    backgroundColor: TOKENS.colors.bgSectionBand,
-  },
   tocChapterTitle: {
     flex: 1,
     fontSize: 14,
-    color: TOKENS.colors.textPrimary,
     lineHeight: 19,
-  },
-  tocChapterRead: {
-    color: TOKENS.colors.textMuted,
   },
   tocChapterCurrent: {
     color: TOKENS.colors.brandOrange,
@@ -1281,5 +2199,30 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "700",
     lineHeight: 12,
+  },
+  bookmarkRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  bookmarkInfo: {
+    flex: 1,
+    gap: 3,
+  },
+  bookmarkTitle: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  bookmarkExcerpt: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  bookmarkMeta: {
+    fontSize: 11,
+  },
+  bookmarkDeleteBtn: {
+    padding: 6,
   },
 });

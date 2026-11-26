@@ -19,7 +19,17 @@ export interface ReaderCommentsSheetProps {
   comments: UnifiedComment[];
   loading: boolean;
   error: string | null;
+  nightMode?: boolean;
   onClose: () => void;
+}
+
+interface CommentPalette {
+  sheetBg: string;
+  border: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  avatarBg: string;
 }
 
 export function ReaderCommentsSheet({
@@ -28,21 +38,48 @@ export function ReaderCommentsSheet({
   comments,
   loading,
   error,
+  nightMode = false,
   onClose,
 }: ReaderCommentsSheetProps) {
   const insets = useSafeAreaInsets();
+  const palette: CommentPalette = nightMode
+    ? {
+        sheetBg: "#181818",
+        border: "#3A3A3A",
+        textPrimary: "#E2E2E2",
+        textSecondary: "#A8A8A8",
+        textMuted: "#888888",
+        avatarBg: "#262626",
+      }
+    : {
+        sheetBg: TOKENS.colors.bgPrimary,
+        border: TOKENS.colors.borderHairline,
+        textPrimary: TOKENS.colors.textPrimary,
+        textSecondary: TOKENS.colors.textSecondary,
+        textMuted: TOKENS.colors.textMuted,
+        avatarBg: TOKENS.colors.bgChip,
+      };
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={styles.dismissArea} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-          <View style={styles.header}>
-            <Text style={styles.title} numberOfLines={1}>
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: palette.sheetBg,
+              borderTopColor: palette.border,
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
+          <View style={[styles.header, { borderBottomColor: palette.border }]}>
+            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
               {title}
             </Text>
             <Pressable onPress={onClose} hitSlop={10}>
-              <X size={20} color={TOKENS.colors.textPrimary} />
+              <X size={20} color={palette.textPrimary} />
             </Pressable>
           </View>
           {loading ? (
@@ -51,19 +88,27 @@ export function ReaderCommentsSheet({
             </View>
           ) : error ? (
             <View style={styles.centerBox}>
-              <Text style={styles.message}>{error}</Text>
+              <Text style={[styles.message, { color: palette.textSecondary }]}>
+                {error}
+              </Text>
             </View>
           ) : comments.length === 0 ? (
             <View style={styles.centerBox}>
-              <Text style={styles.message}>No comments yet.</Text>
+              <Text style={[styles.message, { color: palette.textSecondary }]}>
+                No comments yet.
+              </Text>
             </View>
           ) : (
             <FlatList
               data={comments}
               keyExtractor={(comment) => comment.id}
               style={styles.list}
-              ItemSeparatorComponent={() => <View style={styles.hairline} />}
-              renderItem={({ item }) => <CommentRow comment={item} />}
+              ItemSeparatorComponent={() => (
+                <View style={[styles.hairline, { backgroundColor: palette.border }]} />
+              )}
+              renderItem={({ item }) => (
+                <CommentRow comment={item} palette={palette} />
+              )}
             />
           )}
         </View>
@@ -72,25 +117,38 @@ export function ReaderCommentsSheet({
   );
 }
 
-function CommentRow({ comment }: { comment: UnifiedComment }) {
+function CommentRow({
+  comment,
+  palette,
+}: {
+  comment: UnifiedComment;
+  palette: CommentPalette;
+}) {
   const monogram = comment.author.name.trim().charAt(0).toUpperCase() || "?";
   return (
     <View style={styles.commentRow}>
-      <View style={styles.avatar}>
-        <Text style={styles.avatarText}>{monogram}</Text>
+      <View style={[styles.avatar, { backgroundColor: palette.avatarBg }]}>
+        <Text style={[styles.avatarText, { color: palette.textSecondary }]}>
+          {monogram}
+        </Text>
       </View>
       <View style={styles.commentBody}>
         <View style={styles.commentMetaRow}>
-          <Text style={styles.commentAuthor} numberOfLines={1}>
+          <Text
+            style={[styles.commentAuthor, { color: palette.textPrimary }]}
+            numberOfLines={1}
+          >
             {comment.author.name}
           </Text>
-          <Text style={styles.commentTime}>
+          <Text style={[styles.commentTime, { color: palette.textMuted }]}>
             {formatRelativeTime(comment.createdAt)}
           </Text>
         </View>
-        <Text style={styles.commentText}>{stripHtmlToText(comment.body)}</Text>
+        <Text style={[styles.commentText, { color: palette.textPrimary }]}>
+          {stripHtmlToText(comment.body)}
+        </Text>
         {comment.replyCount ? (
-          <Text style={styles.replyCount}>
+          <Text style={[styles.replyCount, { color: palette.textSecondary }]}>
             {comment.replyCount} {comment.replyCount === 1 ? "reply" : "replies"}
           </Text>
         ) : null}
@@ -109,10 +167,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   sheet: {
-    backgroundColor: TOKENS.colors.bgPrimary,
     maxHeight: "70%",
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: TOKENS.colors.borderHairline,
   },
   header: {
     flexDirection: "row",
@@ -121,14 +177,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 13,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: TOKENS.colors.borderHairline,
     gap: 12,
   },
   title: {
     flex: 1,
     fontSize: 15,
     fontWeight: "700",
-    color: TOKENS.colors.textPrimary,
   },
   centerBox: {
     paddingVertical: 36,
@@ -137,7 +191,6 @@ const styles = StyleSheet.create({
   },
   message: {
     fontSize: 13,
-    color: TOKENS.colors.textSecondary,
     textAlign: "center",
     lineHeight: 19,
   },
@@ -146,7 +199,6 @@ const styles = StyleSheet.create({
   },
   hairline: {
     height: StyleSheet.hairlineWidth,
-    backgroundColor: TOKENS.colors.borderHairline,
     marginLeft: 60,
   },
   commentRow: {
@@ -159,14 +211,12 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: TOKENS.colors.bgChip,
     alignItems: "center",
     justifyContent: "center",
   },
   avatarText: {
     fontSize: 14,
     fontWeight: "700",
-    color: TOKENS.colors.textSecondary,
   },
   commentBody: {
     flex: 1,
@@ -181,20 +231,16 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     fontSize: 13,
     fontWeight: "600",
-    color: TOKENS.colors.textPrimary,
   },
   commentTime: {
     fontSize: 11,
-    color: TOKENS.colors.textMuted,
   },
   commentText: {
     fontSize: 13,
     lineHeight: 19,
-    color: TOKENS.colors.textPrimary,
   },
   replyCount: {
     fontSize: 11,
-    color: TOKENS.colors.textSecondary,
     marginTop: 2,
   },
 });

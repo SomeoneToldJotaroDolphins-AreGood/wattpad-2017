@@ -1,17 +1,30 @@
 import { create } from "zustand";
 import * as SecureStore from "expo-secure-store";
 import {
+  DEFAULT_READER_SETTINGS,
+  MAX_AUTO_SCROLL_SPEED,
   MAX_FONT_SIZE,
+  MIN_AUTO_SCROLL_SPEED,
   MIN_FONT_SIZE,
   parseReaderSettings,
   type ReaderFontKey,
   type ReaderLineSpacing,
+  type ReaderMargin,
   type ReaderMode,
+  type ReaderParagraphSpacing,
   type ReaderSettingsValues,
+  type ReaderTextAlign,
 } from "./readerSettings";
 import type { ReaderThemeKey } from "../theme/tokens";
 
-export type { ReaderFontKey, ReaderLineSpacing, ReaderMode };
+export type {
+  ReaderFontKey,
+  ReaderLineSpacing,
+  ReaderMargin,
+  ReaderMode,
+  ReaderParagraphSpacing,
+  ReaderTextAlign,
+};
 
 export interface ReaderSettingsState extends ReaderSettingsValues {
   hydrated: boolean;
@@ -23,27 +36,45 @@ export interface ReaderSettingsState extends ReaderSettingsValues {
   stepFontSize: (delta: number) => void;
   setFontSize: (size: number) => void;
   setLineSpacing: (spacing: ReaderLineSpacing) => void;
+  setTextAlign: (textAlign: ReaderTextAlign) => void;
+  setMargins: (margins: ReaderMargin) => void;
+  setParagraphSpacing: (paragraphSpacing: ReaderParagraphSpacing) => void;
+  setParagraphIndent: (paragraphIndent: boolean) => void;
+  setUseSystemBrightness: (useSystemBrightness: boolean) => void;
   setBrightness: (brightness: number) => void;
   setReadingMode: (mode: ReaderMode) => void;
+  setShowInlineComments: (showInlineComments: boolean) => void;
+  setAutoExpandNotes: (autoExpandNotes: boolean) => void;
+  setAutoScrollSpeed: (speed: number) => void;
+  resetDefaults: () => void;
 }
 
 const STORAGE_KEY = "reader_settings_v1";
 
+function toValues(state: ReaderSettingsValues): ReaderSettingsValues {
+  return {
+    theme: state.theme,
+    oledNight: state.oledNight,
+    fontFamily: state.fontFamily,
+    fontSize: state.fontSize,
+    lineSpacing: state.lineSpacing,
+    textAlign: state.textAlign,
+    margins: state.margins,
+    paragraphSpacing: state.paragraphSpacing,
+    paragraphIndent: state.paragraphIndent,
+    useSystemBrightness: state.useSystemBrightness,
+    brightness: state.brightness,
+    readingMode: state.readingMode,
+    showInlineComments: state.showInlineComments,
+    autoExpandNotes: state.autoExpandNotes,
+    autoScrollSpeed: state.autoScrollSpeed,
+  };
+}
+
 async function persist(state: ReaderSettingsValues): Promise<void> {
   try {
     if (!(await SecureStore.isAvailableAsync())) return;
-    await SecureStore.setItemAsync(
-      STORAGE_KEY,
-      JSON.stringify({
-        theme: state.theme,
-        oledNight: state.oledNight,
-        fontFamily: state.fontFamily,
-        fontSize: state.fontSize,
-        lineSpacing: state.lineSpacing,
-        brightness: state.brightness,
-        readingMode: state.readingMode,
-      }),
-    );
+    await SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify(toValues(state)));
   } catch {
     // Persistence is best-effort; reading settings still apply in-session.
   }
@@ -55,13 +86,7 @@ export const useReaderStore = create<ReaderSettingsState>((set, get) => {
     void persist(get());
   };
   return {
-    theme: "light",
-    oledNight: false,
-    fontFamily: "georgia",
-    fontSize: 17,
-    lineSpacing: "normal",
-    brightness: 0.85,
-    readingMode: "scroll",
+    ...DEFAULT_READER_SETTINGS,
     hydrated: false,
 
     hydrate: async () => {
@@ -94,8 +119,28 @@ export const useReaderStore = create<ReaderSettingsState>((set, get) => {
         fontSize: Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, size)),
       }),
     setLineSpacing: (lineSpacing) => update({ lineSpacing }),
+    setTextAlign: (textAlign) => update({ textAlign }),
+    setMargins: (margins) => update({ margins }),
+    setParagraphSpacing: (paragraphSpacing) => update({ paragraphSpacing }),
+    setParagraphIndent: (paragraphIndent) => update({ paragraphIndent }),
+    setUseSystemBrightness: (useSystemBrightness) =>
+      update({ useSystemBrightness }),
     setBrightness: (brightness) =>
-      update({ brightness: Math.max(0.1, Math.min(1, brightness)) }),
+      update({
+        useSystemBrightness: false,
+        brightness: Math.max(0.1, Math.min(1, brightness)),
+      }),
     setReadingMode: (readingMode) => update({ readingMode }),
+    setShowInlineComments: (showInlineComments) =>
+      update({ showInlineComments }),
+    setAutoExpandNotes: (autoExpandNotes) => update({ autoExpandNotes }),
+    setAutoScrollSpeed: (speed) => {
+      const clamped = Math.max(
+        MIN_AUTO_SCROLL_SPEED,
+        Math.min(MAX_AUTO_SCROLL_SPEED, speed),
+      );
+      update({ autoScrollSpeed: Math.round(clamped * 10) / 10 });
+    },
+    resetDefaults: () => update({ ...DEFAULT_READER_SETTINGS }),
   };
 });

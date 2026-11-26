@@ -57,6 +57,18 @@ export interface UpdateEventRecord {
   seen: boolean;
 }
 
+export interface BookmarkRecord {
+  id: string;
+  workId: WorkId;
+  chapterId: string;
+  chapterTitle: string;
+  chapterIndex: number;
+  paragraphIndex: number;
+  scrollOffset: number;
+  excerpt: string;
+  createdAt: number;
+}
+
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS works (
   id TEXT PRIMARY KEY NOT NULL,
@@ -140,6 +152,20 @@ CREATE TABLE IF NOT EXISTS update_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_update_events_detected ON update_events(detected_at DESC);
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+  id TEXT PRIMARY KEY NOT NULL,
+  work_id TEXT NOT NULL,
+  chapter_id TEXT NOT NULL,
+  chapter_title TEXT NOT NULL,
+  chapter_index INTEGER NOT NULL,
+  paragraph_index INTEGER NOT NULL DEFAULT 0,
+  scroll_offset REAL NOT NULL DEFAULT 0,
+  excerpt TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookmarks_work_id ON bookmarks(work_id, created_at DESC);
 `;
 
 interface WorkJoinedRow {
@@ -768,6 +794,68 @@ export async function countDownloadedChapters(): Promise<number> {
     `SELECT COUNT(*) AS count FROM chapters`,
   );
   return row?.count ?? 0;
+}
+
+export async function getBookmarksForWork(
+  workId: WorkId,
+): Promise<BookmarkRecord[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    id: string;
+    work_id: string;
+    chapter_id: string;
+    chapter_title: string;
+    chapter_index: number;
+    paragraph_index: number;
+    scroll_offset: number;
+    excerpt: string;
+    created_at: number;
+  }>(
+    `SELECT * FROM bookmarks WHERE work_id = ? ORDER BY created_at DESC`,
+    [workId],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    workId: row.work_id as WorkId,
+    chapterId: row.chapter_id,
+    chapterTitle: row.chapter_title,
+    chapterIndex: row.chapter_index,
+    paragraphIndex: row.paragraph_index,
+    scrollOffset: row.scroll_offset,
+    excerpt: row.excerpt,
+    createdAt: row.created_at,
+  }));
+}
+
+export async function addBookmark(
+  input: Omit<BookmarkRecord, "id" | "createdAt">,
+): Promise<BookmarkRecord> {
+  const db = await getDatabase();
+  const id = `bm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const createdAt = Date.now();
+  await db.runAsync(
+    `INSERT INTO bookmarks (
+      id, work_id, chapter_id, chapter_title, chapter_index,
+      paragraph_index, scroll_offset, excerpt, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      input.workId,
+      input.chapterId,
+      input.chapterTitle,
+      input.chapterIndex,
+      input.paragraphIndex,
+      input.scrollOffset,
+      input.excerpt,
+      createdAt,
+    ],
+  );
+  return { ...input, id, createdAt };
+}
+
+export async function deleteBookmark(id: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync(`DELETE FROM bookmarks WHERE id = ?`, [id]);
 }
 
 // ---------------------------------------------------------------------------
