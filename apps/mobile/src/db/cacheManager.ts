@@ -3,6 +3,7 @@
  * Chapter text lives in SQLite and is managed by the library, not here.
  */
 import { Directory, File, Paths } from "expo-file-system";
+import { resolveCoverUri } from "../utils/coverPath";
 import { clearAllLocalCoverUris } from "./schema";
 
 function coversDirectory(): Directory {
@@ -54,11 +55,12 @@ export async function clearCoverCache(): Promise<number> {
   return freed;
 }
 
-/** Best-effort deletion of a single cached cover file by file:// URI. */
+/** Best-effort deletion of a single cached cover file by file:// URI or relative cover path. */
 export function deleteLocalCoverFile(uri: string | null | undefined): void {
-  if (!uri || !uri.startsWith("file://")) return;
+  const resolved = resolveCoverUri(uri, Paths.document.uri);
+  if (!resolved || !resolved.startsWith("file://")) return;
   try {
-    const file = new File(uri);
+    const file = new File(resolved);
     if (file.exists) {
       file.delete();
     }

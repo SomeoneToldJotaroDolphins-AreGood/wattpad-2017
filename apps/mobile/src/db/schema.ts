@@ -1,4 +1,5 @@
 import * as SQLite from "expo-sqlite";
+import { Paths } from "expo-file-system";
 import type {
   ChapterStub,
   Source,
@@ -10,6 +11,7 @@ import type {
   WorkId,
   WorkStatus,
 } from "@wattpad2017/shared";
+import { resolveCoverUri, toStoredCoverPath } from "../utils/coverPath";
 import {
   BACKUP_VERSION,
   type BackupWorkEntry,
@@ -320,7 +322,7 @@ function mapWorkRow(row: WorkJoinedRow): LibraryWorkRecord {
 
   return {
     work,
-    localCoverUri: row.local_cover_uri,
+    localCoverUri: resolveCoverUri(row.local_cover_uri, Paths.document.uri),
     libraryStatus: row.library_status === "archive" ? "archive" : "current",
     hasUnreadUpdate: Boolean(row.has_unread_update),
     addedAt: row.added_at,
@@ -395,7 +397,7 @@ export async function upsertWork(
       work.author.id,
       work.author.avatarUrl ?? null,
       work.coverUrl,
-      options?.localCoverUri ?? null,
+      toStoredCoverPath(options?.localCoverUri) ?? null,
       work.summary,
       work.status,
       work.rating ?? null,
@@ -462,7 +464,7 @@ export async function setWorkLocalCoverUri(
 ): Promise<void> {
   const db = await getDatabase();
   await db.runAsync(`UPDATE works SET local_cover_uri = ? WHERE id = ?`, [
-    localCoverUri,
+    toStoredCoverPath(localCoverUri) ?? null,
     workId,
   ]);
 }

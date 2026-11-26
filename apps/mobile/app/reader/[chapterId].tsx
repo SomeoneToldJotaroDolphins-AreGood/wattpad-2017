@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,7 +18,7 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import * as Brightness from "expo-brightness";
@@ -196,6 +198,7 @@ function ProgressScrubber({
 
 export default function ReaderScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const params = useLocalSearchParams<{
@@ -296,6 +299,10 @@ export default function ReaderScreen() {
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextTapRef = useRef(false);
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedBrightnessRef = useRef<number | null>(null);
+  const appliedCustomBrightnessRef = useRef(false);
+  const brightnessRef = useRef(brightness);
+  const useSystemBrightnessRef = useRef(useSystemBrightness);
 
   chapterRef.current = chapter;
   workRef.current = work;
@@ -305,6 +312,8 @@ export default function ReaderScreen() {
   paragraphHeightsRef.current = paragraphHeights;
   headerHeightRef.current = headerHeight;
   paragraphGapRef.current = paragraphGap;
+  brightnessRef.current = brightness;
+  useSystemBrightnessRef.current = useSystemBrightness;
 
   const flashStatus = useCallback((message: string) => {
     if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
@@ -487,6 +496,11 @@ export default function ReaderScreen() {
     };
   }, [persistProgress]);
 
+  // Disable iOS interactive swipe-back while paging horizontally so page swipes don't pop the screen.
+  useEffect(() => {
+    navigation.setOptions({ gestureEnabled: readingMode !== "paging" });
+  }, [navigation, readingMode]);
+
   // Reader-owned screen brightness (or system brightness when Auto is enabled).
   useEffect(() => {
     let active = true;
@@ -494,6 +508,31 @@ export default function ReaderScreen() {
       try {
         if (!(await Brightness.isAvailableAsync())) return;
         if (!active) return;
+
+        if (Platform.OS === "ios") {
+          if (useSystemBrightness) {
+            if (
+              appliedCustomBrightnessRef.current &&
+              savedBrightnessRef.current !== null
+            ) {
+              await Brightness.setBrightnessAsync(savedBrightnessRef.current);
+            }
+            appliedCustomBrightnessRef.current = false;
+            savedBrightnessRef.current = null;
+          } else {
+            if (savedBrightnessRef.current === null) {
+              const current = await Brightness.getBrightnessAsync();
+              if (!active) return;
+              if (Number.isFinite(current) && current >= 0 && current <= 1) {
+                savedBrightnessRef.current = current;
+              }
+            }
+            await Brightness.setBrightnessAsync(brightness);
+            appliedCustomBrightnessRef.current = true;
+          }
+          return;
+        }
+
         if (useSystemBrightness) {
           await Brightness.restoreSystemBrightnessAsync();
         } else {
@@ -509,7 +548,49 @@ export default function ReaderScreen() {
   }, [brightness, useSystemBrightness]);
 
   useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      void (async () => {
+        try {
+          if (!(await Brightness.isAvailableAsync())) return;
+          if (nextState === "inactive" || nextState === "background") {
+            if (
+              appliedCustomBrightnessRef.current &&
+              savedBrightnessRef.current !== null
+            ) {
+              await Brightness.setBrightnessAsync(savedBrightnessRef.current);
+            }
+          } else if (nextState === "active" && !useSystemBrightnessRef.current) {
+            const current = await Brightness.getBrightnessAsync();
+            if (Number.isFinite(current) && current >= 0 && current <= 1) {
+              savedBrightnessRef.current = current;
+            }
+            await Brightness.setBrightnessAsync(brightnessRef.current);
+            appliedCustomBrightnessRef.current = true;
+          }
+        } catch {
+          // Brightness control is optional.
+        }
+      })();
+    });
     return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (Platform.OS === "ios") {
+        if (
+          appliedCustomBrightnessRef.current &&
+          savedBrightnessRef.current !== null
+        ) {
+          void Brightness.setBrightnessAsync(savedBrightnessRef.current).catch(
+            () => undefined,
+          );
+        }
+        return;
+      }
       void Brightness.restoreSystemBrightnessAsync().catch(() => undefined);
     };
   }, []);

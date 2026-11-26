@@ -172,6 +172,7 @@ export class Ao3Adapter {
 
     const response = await this.rateLimiter.fetchWithBackoff(url, {
       headers,
+      credentials: "omit",
       signal,
     });
     if (response.status === 404) {

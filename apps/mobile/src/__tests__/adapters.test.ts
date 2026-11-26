@@ -423,13 +423,15 @@ describe("WattpadAdapter", () => {
 });
 
 describe("Ao3Adapter (cheerio/slim)", () => {
-  it("parses work metadata, chapter notes, prose, nav links, and forwards optional cookie", async () => {
+  it("parses work metadata, chapter notes, prose, nav links, and forwards optional cookie with credentials omitted", async () => {
     let seenCookie: string | null = null;
+    let seenCredentials: RequestCredentials | undefined;
     const limiter = new PoliteRateLimiter({
       minDelayMs: 0,
       fetchFn: async (_url, init) => {
         const headers = new Headers(init?.headers);
         seenCookie = headers.get("cookie");
+        seenCredentials = init?.credentials;
         return new Response(AO3_WORK_HTML, { status: 200 });
       },
       sleepFn: async () => undefined,
@@ -439,6 +441,7 @@ describe("Ao3Adapter (cheerio/slim)", () => {
     const work = await adapter.getWork("555", "_otwarchive_session=secret123");
 
     assert.equal(seenCookie, "_otwarchive_session=secret123");
+    assert.equal(seenCredentials, "omit");
     assert.equal(work.id, "ao3:555");
     assert.equal(work.coverUrl, null);
     assert.equal(work.title, "A Study in Amber");

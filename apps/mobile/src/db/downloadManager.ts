@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 import type { UnifiedWork, WorkId } from "@wattpad2017/shared";
 import { apiClient } from "../api/client";
+import { toStoredCoverPath } from "../utils/coverPath";
 import {
   createSerialQueue,
   defaultSleep,
@@ -47,7 +48,7 @@ async function downloadCoverToDisk(
       idempotent: true,
       signal,
     });
-    return downloaded.uri;
+    return toStoredCoverPath(downloaded.uri) ?? downloaded.uri;
   } catch (err) {
     if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
       throw err;

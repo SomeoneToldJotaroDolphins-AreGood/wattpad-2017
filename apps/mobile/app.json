@@ -4,6 +4,7 @@
     "slug": "wattpad-2017-reader",
     "version": "0.1.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "scheme": "wattpad2017",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
@@ -12,6 +13,7 @@
     },
     "ios": {
       "supportsTablet": true,
+      "requireFullScreen": true,
       "bundleIdentifier": "com.personal.wattpad2017",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false

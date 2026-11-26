@@ -3,6 +3,8 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -422,11 +424,15 @@ export default function HomeScreen() {
         </ScrollView>
       ) : (
         /* BROWSE Sub-Tab: Classic 2017 2-column genre & pinned AO3 fandom grid */
-        <ScrollView
+        <KeyboardAvoidingView
           style={styles.scroll}
-          contentContainerStyle={styles.browseContent}
-          keyboardShouldPersistTaps="handled"
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
         >
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.browseContent}
+            keyboardShouldPersistTaps="handled"
+          >
           <Text style={styles.browseHeading} accessibilityRole="header">
             Genres
           </Text>
@@ -530,7 +536,8 @@ export default function HomeScreen() {
               </Pressable>
             </View>
           </View>
-        </ScrollView>
+          </ScrollView>
+        </KeyboardAvoidingView>
       )}
     </View>
   );

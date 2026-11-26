@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -766,7 +768,10 @@ export default function LibraryScreen() {
             />
           </View>
         ) : (
-          <View style={styles.listsContainer}>
+          <KeyboardAvoidingView
+            style={styles.listsContainer}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          >
             <View style={styles.newListRow}>
               <TextInput
                 value={newListName}
@@ -809,6 +814,7 @@ export default function LibraryScreen() {
             <FlatList
               data={lists}
               keyExtractor={(item) => item.id}
+              keyboardShouldPersistTaps="handled"
               ItemSeparatorComponent={() => <View style={styles.hairline} />}
               ListEmptyComponent={
                 <View style={styles.emptyBox}>
@@ -838,7 +844,7 @@ export default function LibraryScreen() {
                 </Pressable>
               )}
             />
-          </View>
+          </KeyboardAvoidingView>
         )
       ) : (
         <FlatList

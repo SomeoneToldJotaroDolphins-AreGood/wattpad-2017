@@ -16,6 +16,7 @@ import {
   formatCompactCount,
   getAo3CoverPalette,
 } from "../utils/format";
+import { resolveCoverUri, toStoredCoverPath } from "../utils/coverPath";
 
 describe("2017 design tokens & formatting", () => {
   it("matches strict 2017 Wattpad visual geometry and colors", () => {
@@ -721,5 +722,50 @@ describe("WCAG 2.1 contrast compliance", () => {
         TOKENS.colors.readerSepiaBg,
       ) >= 4.5,
     );
+  });
+});
+
+describe("coverPath sandbox-safe cover persistence", () => {
+  it("normalizes Android/iOS file URIs under covers/ to relative storage paths", () => {
+    assert.equal(
+      toStoredCoverPath(
+        "file:///data/user/0/com.personal.wattpad2017/files/covers/wp_123.img",
+      ),
+      "covers/wp_123.img",
+    );
+    assert.equal(
+      toStoredCoverPath(
+        "file:///var/mobile/Containers/Data/Application/11111111-1111-1111-1111-111111111111/Documents/covers/wp_123.img",
+      ),
+      "covers/wp_123.img",
+    );
+    assert.equal(toStoredCoverPath("covers/wp_123.img"), "covers/wp_123.img");
+  });
+
+  it("re-anchors stored covers and rotated iOS container URIs to current documentDirUri", () => {
+    const newDocDir =
+      "file:///var/mobile/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Documents";
+    assert.equal(
+      resolveCoverUri("covers/wp_123.img", newDocDir),
+      `${newDocDir}/covers/wp_123.img`,
+    );
+    assert.equal(
+      resolveCoverUri(
+        "file:///var/mobile/Containers/Data/Application/11111111-1111-1111-1111-111111111111/Documents/covers/wp_123.img",
+        `${newDocDir}/`,
+      ),
+      `${newDocDir}/covers/wp_123.img`,
+    );
+  });
+
+  it("rejects path traversal and empty/non-file inputs", () => {
+    const docDir = "file:///var/mobile/Documents/";
+    assert.equal(toStoredCoverPath("covers/../secret.txt"), null);
+    assert.equal(toStoredCoverPath("file:///tmp/covers/.."), null);
+    assert.equal(toStoredCoverPath("https://img.wattpad.com/1.jpg"), null);
+    assert.equal(toStoredCoverPath(""), null);
+    assert.equal(resolveCoverUri("covers/../secret.txt", docDir), null);
+    assert.equal(resolveCoverUri("https://img.wattpad.com/1.jpg", docDir), null);
+    assert.equal(resolveCoverUri(null, docDir), null);
   });
 });

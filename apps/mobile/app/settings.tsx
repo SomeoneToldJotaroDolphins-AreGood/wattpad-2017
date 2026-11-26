@@ -141,7 +141,7 @@ export default function SettingsScreen() {
     setBusy("import");
     try {
       const picked = await DocumentPicker.getDocumentAsync({
-        type: "application/json",
+        type: ["application/json", "text/plain"],
         copyToCacheDirectory: true,
         multiple: false,
       });
