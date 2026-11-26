@@ -209,11 +209,11 @@ export function rewriteMediaUrl(
   const base = mediaProxyBase.replace(/\/+$/, '');
 
   // Avoid double-wrapping already-proxied URLs.
-  if (
-    cleaned.startsWith(`${base}?url=`) ||
-    cleaned.startsWith('/api/media?url=')
-  ) {
+  if (cleaned.startsWith(`${base}?url=`)) {
     return cleaned;
+  }
+  if (cleaned.startsWith('/api/media?url=')) {
+    return `${base}${cleaned.slice('/api/media'.length)}`;
   }
 
   const normalized = cleaned.startsWith('//') ? `https:${cleaned}` : cleaned;
@@ -451,12 +451,23 @@ function buildImgTag(attrs: Record<string, string>, mediaProxyBase: string): str
     : `<img src="${escapeHtmlAttr(rewritten)}" />`;
 }
 
-/**
- * Strips dangerous elements, inline styles, and ad/promo wrappers, keeping only the
- * safe formatting allowlist (`p`, `em`, `strong`, `i`, `b`, `u`, `br`, `hr`, `blockquote`, `img`).
- * Suitable for AO3 start/end notes and rich summaries.
- */
-export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): string {
+function endsWithBreakOrBlockClose(out: readonly string[]): boolean {
+  const last = out[out.length - 1];
+  if (!last) return true;
+  return (
+    last === '<br />' ||
+    last === '<hr />' ||
+    last === '</p>' ||
+    last === '</blockquote>' ||
+    last.endsWith('\n')
+  );
+}
+
+function sanitizeHtmlInternal(
+  rawHtml: string,
+  options: SanitizeOptions,
+  preserveBlockBreaks: boolean,
+): string {
   const mediaProxyBase = options.mediaProxyBase ?? '/api/media';
   const tokens = tokenizeHtml(rawHtml);
 
@@ -504,6 +515,9 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): st
       }
 
       if (!ALLOWED_TAGS.has(token.tag)) {
+        if (preserveBlockBreaks && BLOCK_BREAK_TAGS.has(token.tag) && !endsWithBreakOrBlockClose(out)) {
+          out.push('<br />');
+        }
         continue;
       }
 
@@ -538,6 +552,8 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): st
     // token.type === 'close'
     if (ALLOWED_TAGS.has(token.tag) && !VOID_TAGS.has(token.tag)) {
       closeTagInStack(token.tag);
+    } else if (preserveBlockBreaks && BLOCK_BREAK_TAGS.has(token.tag) && !endsWithBreakOrBlockClose(out)) {
+      out.push('<br />');
     }
   }
 
@@ -550,11 +566,20 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): st
 }
 
 /**
+ * Strips dangerous elements, inline styles, and ad/promo wrappers, keeping only the
+ * safe formatting allowlist (`p`, `em`, `strong`, `i`, `b`, `u`, `br`, `hr`, `blockquote`, `img`).
+ * Suitable for AO3 start/end notes and rich summaries.
+ */
+export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): string {
+  return sanitizeHtmlInternal(rawHtml, options, false);
+}
+
+/**
  * Decodes and strips all HTML tags, returning normalized plain text.
  * Useful for summaries, titles, and plain-text comment displays.
  */
 export function stripHtmlToText(rawHtml: string): string {
-  const sanitized = sanitizeHtml(rawHtml);
+  const sanitized = sanitizeHtmlInternal(rawHtml, {}, true);
   const withBreaks = sanitized
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|blockquote)>/gi, '\n\n')
@@ -773,9 +798,12 @@ export function splitIntoParagraphs(
 
       if (token.tag === 'hr') {
         const savedPId = currentParagraphId;
-        const hadExplicitP = inExplicitP;
+        const hadExplicitP: boolean = inExplicitP;
+        const countBefore = paragraphs.length;
         flushCurrent();
-        pushParagraph('<hr />', hadExplicitP ? savedPId : undefined);
+        const flushedParagraph = paragraphs.length > countBefore;
+        pushParagraph('<hr />', hadExplicitP && !flushedParagraph ? savedPId : undefined);
+        inExplicitP = hadExplicitP;
         continue;
       }
 

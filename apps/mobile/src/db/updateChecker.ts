@@ -36,13 +36,22 @@ export function shouldCheckWork(status: UnifiedWork["status"]): boolean {
 
 /**
  * Diffs a freshly fetched work against locally known chapter ids.
- * Only chapters appended beyond the known count are "new" (avoids
- * re-flagging when upstream reorders or renames parts).
+ * When `knownChapterIds` is empty (e.g. a work saved from a search blurb),
+ * only chapters appended beyond `knownChapterCount` are treated as new,
+ * and an unpopulated baseline (`knownChapterCount === 0`) emits none.
  */
 export function detectNewChapters(
   target: UpdateCheckTarget,
   latestWork: UnifiedWork,
 ): DetectedChapter[] {
+  if (target.knownChapterIds.length === 0) {
+    if (target.knownChapterCount <= 0) {
+      return [];
+    }
+    return latestWork.chapters
+      .slice(target.knownChapterCount)
+      .map((stub) => ({ id: stub.id, title: stub.title, index: stub.index }));
+  }
   const known = new Set(target.knownChapterIds);
   const fresh: DetectedChapter[] = [];
   for (const stub of latestWork.chapters) {
@@ -66,6 +75,8 @@ export interface UpdateCheckDeps {
 export interface UpdateCheckOptions {
   ao3DelayMs?: number;
   wattpadDelayMs?: number;
+  rateLimitBackoffMs?: number;
+  maxRateLimitRetries?: number;
   signal?: AbortSignal;
   onProgress?: (checked: number, total: number, currentTitle: string) => void;
 }
@@ -77,11 +88,40 @@ export interface UpdateCheckSummary {
   newChapterCount: number;
   failed: number;
   aborted: boolean;
+  rateLimited?: boolean;
+}
+
+interface HttpStatusError {
+  status?: number;
+  retryAfterSeconds?: number;
+}
+
+function getRateLimitInfo(error: unknown): {
+  isRateLimited: boolean;
+  retryAfterSeconds?: number;
+} {
+  if (!error || typeof error !== "object") {
+    return { isRateLimited: false };
+  }
+  const err = error as HttpStatusError;
+  if (err.status === 429 || err.status === 503) {
+    return {
+      isRateLimited: true,
+      retryAfterSeconds:
+        typeof err.retryAfterSeconds === "number" &&
+        Number.isFinite(err.retryAfterSeconds) &&
+        err.retryAfterSeconds > 0
+          ? err.retryAfterSeconds
+          : undefined,
+    };
+  }
+  return { isRateLimited: false };
 }
 
 /**
- * Checks every target strictly one at a time (AO3 gets extra spacing).
- * A single upstream failure never aborts the whole sweep.
+ * Checks every target strictly one at a time (AO3 gets extra spacing and
+ * exponential backoff on 429/503; exhausted AO3 rate limits skip remaining AO3
+ * works while still letting Wattpad works finish).
  */
 export async function runUpdateCheck(
   deps: UpdateCheckDeps,
@@ -89,6 +129,8 @@ export async function runUpdateCheck(
 ): Promise<UpdateCheckSummary> {
   const ao3Delay = options.ao3DelayMs ?? 1500;
   const wattpadDelay = options.wattpadDelayMs ?? 250;
+  const rateLimitBackoffMs = options.rateLimitBackoffMs ?? 2000;
+  const maxRateLimitRetries = options.maxRateLimitRetries ?? 2;
   const targets = (await deps.getTargets()).filter((t) =>
     shouldCheckWork(t.status),
   );
@@ -101,6 +143,10 @@ export async function runUpdateCheck(
     aborted: false,
   };
 
+  let ao3RateLimitTripped = false;
+  let fetchedAnyNetwork = false;
+  let lastFetchedSource: UnifiedWork["source"] | null = null;
+
   for (let i = 0; i < targets.length; i++) {
     if (options.signal?.aborted) {
       summary.aborted = true;
@@ -108,40 +154,99 @@ export async function runUpdateCheck(
     }
     const target = targets[i];
     if (!target) continue;
-    if (i > 0) {
-      const prev = targets[i - 1];
+
+    if (ao3RateLimitTripped && target.source === "ao3") {
+      summary.failed += 1;
+      continue;
+    }
+
+    if (fetchedAnyNetwork) {
       const delay =
-        prev?.source === "ao3" || target.source === "ao3"
+        lastFetchedSource === "ao3" || target.source === "ao3"
           ? ao3Delay
           : wattpadDelay;
-      await deps.sleep(delay, options.signal);
+      try {
+        await deps.sleep(delay, options.signal);
+      } catch {
+        summary.aborted = true;
+        break;
+      }
       if (options.signal?.aborted) {
         summary.aborted = true;
         break;
       }
     }
-    try {
-      const latest = await deps.fetchWork(target, options.signal);
-      const newChapters = detectNewChapters(target, latest);
-      await deps.onWorkChecked({
-        workId: target.workId,
-        newChapters,
-        latestWork: latest,
-      });
-      summary.checked += 1;
-      if (newChapters.length > 0) {
-        summary.worksWithUpdates += 1;
-        summary.newChapterCount += newChapters.length;
-      }
-      options.onProgress?.(summary.checked, summary.total, latest.title);
-    } catch (err) {
-      if (options.signal?.aborted) {
-        summary.aborted = true;
+
+    let attempt = 0;
+    let succeeded = false;
+    let latest: UnifiedWork | null = null;
+
+    while (attempt <= maxRateLimitRetries) {
+      try {
+        fetchedAnyNetwork = true;
+        lastFetchedSource = target.source;
+        latest = await deps.fetchWork(target, options.signal);
+        succeeded = true;
+        break;
+      } catch (err) {
+        if (options.signal?.aborted) {
+          summary.aborted = true;
+          break;
+        }
+        const rl = getRateLimitInfo(err);
+        if (
+          target.source === "ao3" &&
+          rl.isRateLimited &&
+          attempt < maxRateLimitRetries
+        ) {
+          const expDelay = rateLimitBackoffMs * Math.pow(2, attempt);
+          const waitMs = rl.retryAfterSeconds
+            ? Math.max(rl.retryAfterSeconds * 1000, expDelay)
+            : expDelay;
+          attempt += 1;
+          try {
+            await deps.sleep(waitMs, options.signal);
+          } catch {
+            summary.aborted = true;
+            break;
+          }
+          if (options.signal?.aborted) {
+            summary.aborted = true;
+            break;
+          }
+          continue;
+        }
+        if (rl.isRateLimited && target.source === "ao3") {
+          ao3RateLimitTripped = true;
+          summary.rateLimited = true;
+        }
         break;
       }
+    }
+
+    if (summary.aborted) break;
+
+    if (succeeded && latest) {
+      try {
+        const newChapters = detectNewChapters(target, latest);
+        await deps.onWorkChecked({
+          workId: target.workId,
+          newChapters,
+          latestWork: latest,
+        });
+        summary.checked += 1;
+        if (newChapters.length > 0) {
+          summary.worksWithUpdates += 1;
+          summary.newChapterCount += newChapters.length;
+        }
+        options.onProgress?.(summary.checked, summary.total, latest.title);
+      } catch {
+        summary.failed += 1;
+        options.onProgress?.(summary.checked, summary.total, "");
+      }
+    } else {
       summary.failed += 1;
       options.onProgress?.(summary.checked, summary.total, "");
-      void err;
     }
   }
   return summary;

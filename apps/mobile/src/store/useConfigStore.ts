@@ -66,6 +66,7 @@ export interface ConfigState {
   libraryViewMode: LibraryViewMode;
   librarySort: LibrarySort;
   unreadUpdatesCount: number;
+  configVersion: number;
   hydrated: boolean;
 
   hydrate: () => Promise<void>;
@@ -88,6 +89,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   libraryViewMode: "grid",
   librarySort: "lastRead",
   unreadUpdatesCount: 0,
+  configVersion: 0,
   hydrated: false,
 
   hydrate: async () => {
@@ -102,14 +104,15 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
     const parsedFandoms = parseStringArray(pinnedRaw);
 
-    set({
+    set((state) => ({
       relayBaseUrl,
       relaySecret,
       ao3Cookie,
       displayName: displayName || "Reader",
       pinnedFandoms: parsedFandoms ?? DEFAULT_PINNED_FANDOMS,
+      configVersion: state.configVersion + 1,
       hydrated: true,
-    });
+    }));
   },
 
   setRelayConfig: async (baseUrl: string, secret: string) => {
@@ -119,13 +122,20 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       safeSetSecure(KEYS.relayBaseUrl, cleanUrl),
       safeSetSecure(KEYS.relaySecret, cleanSecret),
     ]);
-    set({ relayBaseUrl: cleanUrl, relaySecret: cleanSecret });
+    set((state) => ({
+      relayBaseUrl: cleanUrl,
+      relaySecret: cleanSecret,
+      configVersion: state.configVersion + 1,
+    }));
   },
 
   setAo3Cookie: async (cookie: string) => {
     const clean = cookie.trim();
     await safeSetSecure(KEYS.ao3Cookie, clean);
-    set({ ao3Cookie: clean });
+    set((state) => ({
+      ao3Cookie: clean,
+      configVersion: state.configVersion + 1,
+    }));
   },
 
   setDisplayName: async (name: string) => {

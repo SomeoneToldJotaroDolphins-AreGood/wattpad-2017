@@ -149,9 +149,11 @@ export class Ao3Adapter {
 
     const response = await this.rateLimiter.fetchWithBackoff(url, { headers });
     if (response.status === 404) {
+      await response.body?.cancel().catch(() => undefined);
       throw new UpstreamHttpError('AO3 resource not found', 404);
     }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new UpstreamHttpError(
         `AO3 upstream error (${response.status})`,
         response.status,
@@ -192,10 +194,16 @@ export class Ao3Adapter {
     }
 
     const title = $('h2.title.heading').first().text().trim() || 'Untitled';
-    const authorLink = $('h3.byline.heading a[rel="author"]').first();
+    const authorLinks = $('h3.byline.heading a[rel="author"]');
+    const authorNames = authorLinks
+      .map((_, el) => $(el).text().trim())
+      .get()
+      .filter(Boolean);
     const authorName =
-      authorLink.text().trim() || $('h3.byline.heading').first().text().trim() || 'Anonymous';
-    const authorHref = authorLink.attr('href') ?? '';
+      authorNames.join(', ') ||
+      $('h3.byline.heading').first().text().trim() ||
+      'Anonymous';
+    const authorHref = authorLinks.first().attr('href') ?? '';
     const authorIdMatch = /\/users\/([^/]+)/.exec(authorHref);
     const authorId = authorIdMatch?.[1] ?? authorName;
 
@@ -310,12 +318,13 @@ export class Ao3Adapter {
     // Determine chapter index and prev/next navigation from dropdown or nav links.
     const optionIds: string[] = [];
     let selectedIndex = 0;
-    $('select#selected_id option').each((idx, el) => {
+    $('select#selected_id option').each((_, el) => {
       const val = ($(el).attr('value') ?? '').trim();
       if (val) {
+        const optIdx = optionIds.length;
         optionIds.push(val);
         if ($(el).attr('selected') !== undefined || val === chapterId) {
-          selectedIndex = idx;
+          selectedIndex = optIdx;
         }
       }
     });
@@ -359,10 +368,14 @@ export class Ao3Adapter {
       .first()
       .html();
     if (chapterEndNotes) endNoteFragments.push(chapterEndNotes);
-    const workEndNotes = $('.afterword .end.notes.module .userstuff, #work_endnotes .userstuff')
-      .first()
-      .html();
-    if (workEndNotes) endNoteFragments.push(workEndNotes);
+    if (isSingle || !nextChapterId) {
+      const workEndNotes = $('.afterword .end.notes.module .userstuff, #work_endnotes .userstuff')
+        .first()
+        .html();
+      if (workEndNotes && workEndNotes !== chapterEndNotes) {
+        endNoteFragments.push(workEndNotes);
+      }
+    }
 
     const sanitizedEndNotes = endNoteFragments
       .map((fragment) => sanitizeHtml(fragment, { mediaProxyBase }))
@@ -416,9 +429,13 @@ export class Ao3Adapter {
       if (!sourceId) return;
 
       const title = titleLink.text().trim() || 'Untitled';
-      const authorLink = card.find('h4.heading a[rel="author"]').first();
-      const authorName = authorLink.text().trim() || 'Anonymous';
-      const authorHref = authorLink.attr('href') ?? '';
+      const authorLinks = card.find('h4.heading a[rel="author"]');
+      const authorNames = authorLinks
+        .map((__, aEl) => $(aEl).text().trim())
+        .get()
+        .filter(Boolean);
+      const authorName = authorNames.join(', ') || 'Anonymous';
+      const authorHref = authorLinks.first().attr('href') ?? '';
       const authorId = /\/users\/([^/]+)/.exec(authorHref)?.[1] ?? authorName;
 
       const fandoms = card

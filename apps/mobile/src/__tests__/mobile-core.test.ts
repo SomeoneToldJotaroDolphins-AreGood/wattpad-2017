@@ -245,6 +245,60 @@ describe("downloadWorkOfflineWithDeps", () => {
     );
   });
 
+  it("allows file:// covers when relay config is empty and rewrites old relay media URLs cleanly", () => {
+    const unconfiguredClient = new RelayClient({
+      getConfig: () => ({ baseUrl: "", secret: "" }),
+    });
+    assert.deepEqual(unconfiguredClient.getMediaRequest("file:///covers/a.img"), {
+      uri: "file:///covers/a.img",
+      headers: {},
+    });
+
+    assert.equal(
+      resolveRelayMediaUrl(
+        "https://old-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2F1.jpg",
+        "https://new-relay.vercel.app",
+      ),
+      "https://new-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2F1.jpg",
+    );
+  });
+
+  it("parses retryAfterSec JSON and Retry-After headers on 429/503 responses", async () => {
+    const clientFromJson = new RelayClient({
+      getConfig: () => ({ baseUrl: "https://relay.example.com", secret: "key" }),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ error: "Rate limited", retryAfterSec: 12 }),
+          { status: 429, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+
+    await assert.rejects(
+      () => clientFromJson.getWork("ao3", "1"),
+      (err: unknown) =>
+        err instanceof RelayError &&
+        err.status === 429 &&
+        err.retryAfterSeconds === 12,
+    );
+
+    const clientFromHeader = new RelayClient({
+      getConfig: () => ({ baseUrl: "https://relay.example.com", secret: "key" }),
+      fetchImpl: async () =>
+        new Response("Service unavailable", {
+          status: 503,
+          headers: { "Retry-After": "9" },
+        }),
+    });
+
+    await assert.rejects(
+      () => clientFromHeader.getWork("ao3", "1"),
+      (err: unknown) =>
+        err instanceof RelayError &&
+        err.status === 503 &&
+        err.retryAfterSeconds === 9,
+    );
+  });
+
   it("backs off on AO3 429/503 responses and halts remaining chapters if retries are exhausted", async () => {
     const sleepCalls: number[] = [];
     const attemptsByChapter: Record<string, number> = {};

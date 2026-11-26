@@ -70,6 +70,7 @@ describe("library backup validation", () => {
         { work: makeWork({ id: "bogus:1" }), chapters: [] },
         { work: makeWork({ id: "wp:" }), chapters: [] },
         { work: makeWork({ id: "ao3:9", source: "wattpad" }), chapters: [] },
+        { work: makeWork({ id: "wp:1", source: "wattpad", sourceId: "1" }), chapters: [] },
         { work: makeWork({ id: "ao3:9", source: "ao3", sourceId: "9" }), chapters: [] },
       ],
     });
@@ -77,8 +78,10 @@ describe("library backup validation", () => {
     assert.ok(parsed);
     assert.deepEqual(
       parsed.works.map((w) => w.work.id),
-      ["ao3:9"],
+      ["wp:1", "ao3:9"],
     );
+    assert.equal(parsed.works[0]?.work.source, "wattpad");
+    assert.equal(parsed.works[1]?.work.source, "ao3");
   });
 
   it("drops chapters whose workId does not match the parent work", () => {

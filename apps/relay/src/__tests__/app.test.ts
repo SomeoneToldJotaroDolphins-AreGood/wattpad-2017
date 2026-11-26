@@ -255,10 +255,38 @@ describe('Relay API routes integration', () => {
     expect(body.shelves.length).toBeGreaterThan(0);
     expect(body.warnings).toContain('AO3 discover is temporarily unavailable.');
   });
+  it('returns 200 with warnings when Wattpad discover is empty and AO3 fails', async () => {
+    const app = createTestApp({
+      wpFetch: async () =>
+        new Response(JSON.stringify({ stories: [] }), { status: 200 }),
+      ao3Fetch: async () => new Response('Upstream error', { status: 500 }),
+    });
+
+    const res = await app.request('https://my-relay.vercel.app/api/discover?source=all', {
+      headers: { 'X-Relay-Secret': SECRET },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { shelves: unknown[]; warnings?: string[] };
+    expect(body.warnings).toContain('AO3 discover is temporarily unavailable.');
+  });
+
+  it('ignores invalid X-Forwarded-Host headers when rewriting media URLs', async () => {
+    const app = createTestApp();
+    const res = await app.request('https://my-relay.vercel.app/api/works/wattpad/123', {
+      headers: {
+        'X-Relay-Secret': SECRET,
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': 'evil.example/path?x=1',
+      },
+    });
+    expect(res.status).toBe(200);
+    const work = (await res.json()) as { coverUrl: string };
+    expect(work.coverUrl.startsWith('https://my-relay.vercel.app/api/media?url=')).toBe(true);
+  });
 });
 
 describe('Media proxy (/api/media)', () => {
-  it('streams allowlisted image bytes with 7-day cache header', async () => {
+  it('streams allowlisted image bytes with private 7-day cache header and Vary', async () => {
     const app = createTestApp();
     const res = await app.request(
       'https://my-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2F1.png',
@@ -267,11 +295,50 @@ describe('Media proxy (/api/media)', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/png');
-    expect(res.headers.get('cache-control')).toBe('public, max-age=604800');
+    expect(res.headers.get('cache-control')).toBe('private, max-age=604800');
+    expect(res.headers.get('vary')).toBe('X-Relay-Secret');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(
       new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
     );
+  });
+
+  it('returns 413 on oversized chunked stream without Content-Length and 502 on too many redirects', async () => {
+    const oversizedChunkedApp = createTestApp({
+      mediaFetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(6 * 1024 * 1024));
+            controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      },
+    });
+
+    const oversizedRes = await oversizedChunkedApp.request(
+      'https://my-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2Fbig.png',
+      { headers: { 'X-Relay-Secret': SECRET } },
+    );
+    expect(oversizedRes.status).toBe(413);
+
+    const loopRedirectApp = createTestApp({
+      mediaFetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://img.wattpad.com/cover/loop.png' },
+        }),
+    });
+
+    const redirectRes = await loopRedirectApp.request(
+      'https://my-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2Floop.png',
+      { headers: { 'X-Relay-Secret': SECRET } },
+    );
+    expect(redirectRes.status).toBe(502);
   });
 
   it('rejects disallowed hosts, AO3 non-media paths, unsafe redirects, and non-image responses', async () => {

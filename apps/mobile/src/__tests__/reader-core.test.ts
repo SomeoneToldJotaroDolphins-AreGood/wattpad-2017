@@ -60,6 +60,21 @@ describe("Reader rich-text parser (sanitized HTML only)", () => {
     assert.deepEqual(parseParagraphHtml(""), []);
     assert.deepEqual(parseParagraphHtml("<p></p>"), []);
   });
+
+  it("splits multi-paragraph blockquotes into separate quoted text nodes", () => {
+    const nodes = parseParagraphHtml(
+      "<blockquote><p>First</p><p>Second</p></blockquote>",
+    );
+    assert.equal(nodes.length, 2);
+    assert.equal(nodes[0]?.kind, "text");
+    assert.equal(nodes[1]?.kind, "text");
+    if (nodes[0]?.kind === "text" && nodes[1]?.kind === "text") {
+      assert.equal(nodes[0].quoted, true);
+      assert.equal(nodes[1].quoted, true);
+      assert.equal(richNodesToText([nodes[0]]), "First");
+      assert.equal(richNodesToText([nodes[1]]), "Second");
+    }
+  });
 });
 
 describe("Reader paging math", () => {

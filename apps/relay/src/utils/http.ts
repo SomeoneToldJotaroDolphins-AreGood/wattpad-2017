@@ -4,13 +4,19 @@ import type { Source } from '@wattpad2017/shared';
 import { UpstreamHttpError } from './errors.js';
 import { UpstreamRateLimitError } from './rateLimiter.js';
 
+const VALID_HOST_RE = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
+
 export function getRelayOrigin(c: Context): string {
   const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
   const forwardedHost =
     c.req.header('x-forwarded-host')?.split(',')[0]?.trim() ??
     c.req.header('host')?.trim();
 
-  if ((forwardedProto === 'http' || forwardedProto === 'https') && forwardedHost) {
+  if (
+    (forwardedProto === 'http' || forwardedProto === 'https') &&
+    forwardedHost &&
+    VALID_HOST_RE.test(forwardedHost)
+  ) {
     return `${forwardedProto}://${forwardedHost}`;
   }
   return new URL(c.req.url).origin;
@@ -40,6 +46,7 @@ export function handleUpstreamError(c: Context, err: unknown): Response {
       {
         error: err.message,
         retryAfterSec: err.retryAfterSec,
+        retryAfterSeconds: err.retryAfterSec,
       },
       status,
     );

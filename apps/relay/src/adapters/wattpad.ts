@@ -242,6 +242,7 @@ export class WattpadAdapter {
     });
 
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new UpstreamHttpError(
         `Wattpad upstream error (${response.status})`,
         response.status,
@@ -274,15 +275,16 @@ export class WattpadAdapter {
       // Proceed with direct part text fetch even if metadata lookup fails.
     }
 
-    const chapterIndex = work
-      ? Math.max(0, work.chapters.findIndex((ch) => ch.id === chapterId))
-      : 0;
-    const stub = work?.chapters.find((ch) => ch.id === chapterId);
+    const foundIndex = work
+      ? work.chapters.findIndex((ch) => ch.id === chapterId)
+      : -1;
+    const chapterIndex = foundIndex >= 0 ? foundIndex : 0;
+    const stub = foundIndex >= 0 ? work?.chapters[foundIndex] : undefined;
     const prevChapterId =
-      work && chapterIndex > 0 ? work.chapters[chapterIndex - 1]?.id : undefined;
+      work && foundIndex > 0 ? work.chapters[foundIndex - 1]?.id : undefined;
     const nextChapterId =
-      work && chapterIndex + 1 < work.chapters.length
-        ? work.chapters[chapterIndex + 1]?.id
+      work && foundIndex >= 0 && foundIndex + 1 < work.chapters.length
+        ? work.chapters[foundIndex + 1]?.id
         : undefined;
 
     if (stub?.isLocked) {
@@ -314,6 +316,7 @@ export class WattpadAdapter {
       });
 
       if (response.status === 402 || response.status === 403) {
+        await response.body?.cancel().catch(() => undefined);
         return {
           id: chapterId,
           workId: makeWorkId('wattpad', workId),
@@ -328,10 +331,12 @@ export class WattpadAdapter {
       }
 
       if (response.status === 404 && page > 0) {
+        await response.body?.cancel().catch(() => undefined);
         break;
       }
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new UpstreamHttpError(
           `Wattpad chapter text error (${response.status})`,
           response.status,
@@ -351,7 +356,16 @@ export class WattpadAdapter {
         }
       }
 
-      if (!pageHtml || pageHtml === previousPageText) {
+      if (!pageHtml) {
+        break;
+      }
+
+      if (pageHtml === previousPageText) {
+        // Some Wattpad storytext endpoints are 1-indexed (page=0 and page=1 both
+        // return page 1), so probe page=2 once before treating repeats as EOF.
+        if (page === 1) {
+          continue;
+        }
         break;
       }
 
@@ -483,6 +497,7 @@ export class WattpadAdapter {
       });
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         return [];
       }
 

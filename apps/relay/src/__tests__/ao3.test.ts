@@ -332,4 +332,46 @@ describe('Ao3Adapter', () => {
     expect(urls[1]).toContain('work_search%5Bother_tag_names%5D=Sherlock%2FJohn');
     expect(urls[1]).toContain('work_search%5Bsort_column%5D=kudos_count');
   });
+
+  it('ignores empty option values in select#selected_id, avoids premature work endnotes, and joins multi-authors', async () => {
+    const html = `
+      <div id="workskin">
+        <select id="selected_id">
+          <option value="">Choose Chapter</option>
+          <option value="111" selected="selected">1. Start</option>
+          <option value="222">2. Middle</option>
+        </select>
+        <div class="preface group">
+          <h2 class="title heading">Collab Work</h2>
+          <h3 class="byline heading">
+            <a rel="author" href="/users/alice">alice</a>,
+            <a rel="author" href="/users/bob">bob</a>
+          </h3>
+        </div>
+        <div id="chapters">
+          <div class="chapter">
+            <div class="userstuff"><p>Opening prose.</p></div>
+            <div class="end notes module"><blockquote class="userstuff"><p>Ch1 end note.</p></blockquote></div>
+          </div>
+        </div>
+        <div class="afterword">
+          <div class="end notes module"><blockquote class="userstuff"><p>Work finale note.</p></blockquote></div>
+        </div>
+      </div>
+    `;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async () => new Response(html, { status: 200 }),
+      sleepFn: async () => undefined,
+    });
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const work = await adapter.getWork('888', PROXY_BASE);
+    expect(work.author).toEqual({ name: 'alice, bob', id: 'alice' });
+
+    const chapter = await adapter.getChapter('888', '111', PROXY_BASE);
+    expect(chapter.index).toBe(0);
+    expect(chapter.nextChapterId).toBe('222');
+    expect(chapter.endNotes).toContain('Ch1 end note.');
+    expect(chapter.endNotes).not.toContain('Work finale note.');
+  });
 });

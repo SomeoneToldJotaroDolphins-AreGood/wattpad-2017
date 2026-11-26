@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS works (
 );
 
 CREATE TABLE IF NOT EXISTS chapters (
-  id TEXT PRIMARY KEY NOT NULL,
+  id TEXT NOT NULL,
   work_id TEXT NOT NULL,
   source TEXT NOT NULL,
   title TEXT NOT NULL,
@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   next_chapter_id TEXT,
   locked INTEGER NOT NULL DEFAULT 0,
   downloaded_at INTEGER NOT NULL,
+  PRIMARY KEY (work_id, id),
   FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE
 );
 
@@ -198,6 +199,42 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
       await db.execAsync("PRAGMA journal_mode = WAL;");
       await db.execAsync("PRAGMA foreign_keys = ON;");
       await db.execAsync(SCHEMA_SQL);
+
+      // Migrate legacy single-column PK chapters(id) to composite PRIMARY KEY (work_id, id)
+      // so AO3 single-chapter works (id = "single") never collide across works.
+      const tableMeta = await db.getFirstAsync<{ sql: string | null }>(
+        `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chapters'`,
+      );
+      if (tableMeta?.sql && !/PRIMARY\s+KEY\s*\(\s*work_id\s*,\s*id\s*\)/i.test(tableMeta.sql)) {
+        await db.withTransactionAsync(async () => {
+          await db.execAsync(`
+            CREATE TABLE chapters_new (
+              id TEXT NOT NULL,
+              work_id TEXT NOT NULL,
+              source TEXT NOT NULL,
+              title TEXT NOT NULL,
+              chapter_index INTEGER NOT NULL,
+              start_notes TEXT,
+              end_notes TEXT,
+              paragraphs_json TEXT NOT NULL,
+              prev_chapter_id TEXT,
+              next_chapter_id TEXT,
+              locked INTEGER NOT NULL DEFAULT 0,
+              downloaded_at INTEGER NOT NULL,
+              PRIMARY KEY (work_id, id),
+              FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE
+            );
+            INSERT OR IGNORE INTO chapters_new
+              SELECT id, work_id, source, title, chapter_index, start_notes, end_notes,
+                     paragraphs_json, prev_chapter_id, next_chapter_id, locked, downloaded_at
+              FROM chapters;
+            DROP TABLE chapters;
+            ALTER TABLE chapters_new RENAME TO chapters;
+            CREATE INDEX IF NOT EXISTS idx_chapters_work_id ON chapters(work_id);
+          `);
+        });
+      }
+
       return db;
     })().catch((err) => {
       dbPromise = null;
@@ -314,7 +351,11 @@ export async function upsertWork(
       language = excluded.language,
       stats_json = excluded.stats_json,
       tags_json = excluded.tags_json,
-      chapters_json = excluded.chapters_json,
+      chapters_json = CASE
+        WHEN excluded.chapters_json = '[]' AND works.chapters_json != '[]'
+        THEN works.chapters_json
+        ELSE excluded.chapters_json
+      END,
       updated_at = excluded.updated_at,
       library_status = COALESCE(?, works.library_status),
       has_unread_update = COALESCE(?, works.has_unread_update),
@@ -400,6 +441,11 @@ export async function setWorkLocalCoverUri(
   ]);
 }
 
+export async function clearAllLocalCoverUris(): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync(`UPDATE works SET local_cover_uri = NULL`);
+}
+
 export async function setWorkUnreadFlag(
   workId: WorkId,
   hasUnread: boolean,
@@ -424,7 +470,7 @@ export async function saveChapter(chapter: UnifiedChapter): Promise<void> {
       start_notes, end_notes, paragraphs_json,
       prev_chapter_id, next_chapter_id, locked, downloaded_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
+    ON CONFLICT(work_id, id) DO UPDATE SET
       title = excluded.title,
       chapter_index = excluded.chapter_index,
       start_notes = excluded.start_notes,
@@ -453,12 +499,18 @@ export async function saveChapter(chapter: UnifiedChapter): Promise<void> {
 
 export async function getChapter(
   chapterId: string,
+  workId?: WorkId,
 ): Promise<UnifiedChapter | null> {
   const db = await getDatabase();
-  const row = await db.getFirstAsync<ChapterRow>(
-    `SELECT * FROM chapters WHERE id = ?`,
-    [chapterId],
-  );
+  const row = workId
+    ? await db.getFirstAsync<ChapterRow>(
+        `SELECT * FROM chapters WHERE work_id = ? AND id = ?`,
+        [workId, chapterId],
+      )
+    : await db.getFirstAsync<ChapterRow>(
+        `SELECT * FROM chapters WHERE id = ?`,
+        [chapterId],
+      );
   if (!row) return null;
   return {
     id: row.id,
@@ -632,9 +684,8 @@ export async function deleteReadingList(listId: string): Promise<void> {
 export async function setWorkLastCheckedAt(workId: WorkId, at: number): Promise<void> {
   const db = await getDatabase();
   await db.runAsync(
-    "UPDATE works SET last_checked_at = ? WHERE work_id = ?",
-    at,
-    workId,
+    "UPDATE works SET last_checked_at = ? WHERE id = ?",
+    [at, workId],
   );
 }
 
@@ -691,10 +742,22 @@ export async function markAllUpdateEventsSeen(): Promise<void> {
   await db.runAsync(`UPDATE update_events SET seen = 1 WHERE seen = 0`);
 }
 
+export async function markWorkUpdateEventsSeen(workId: WorkId): Promise<void> {
+  const db = await getDatabase();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(`UPDATE update_events SET seen = 1 WHERE work_id = ?`, [
+      workId,
+    ]);
+    await db.runAsync(`UPDATE works SET has_unread_update = 0 WHERE id = ?`, [
+      workId,
+    ]);
+  });
+}
+
 export async function countChaptersRead(): Promise<number> {
   const db = await getDatabase();
   const row = await db.getFirstAsync<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM reading_progress`,
+    `SELECT COALESCE(SUM(chapter_index + 1), 0) AS count FROM reading_progress`,
   );
   return row?.count ?? 0;
 }
@@ -718,7 +781,7 @@ export async function exportLibraryBackup(): Promise<LibraryBackup> {
     const ids = await getDownloadedChapterIds(record.work.id);
     const chapters: UnifiedChapter[] = [];
     for (const id of ids) {
-      const chapter = await getChapter(id);
+      const chapter = await getChapter(id, record.work.id);
       if (chapter) chapters.push(chapter);
     }
     works.push({

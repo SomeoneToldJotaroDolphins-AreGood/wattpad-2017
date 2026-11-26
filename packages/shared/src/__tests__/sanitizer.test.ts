@@ -153,6 +153,21 @@ describe('Security, XSS, and malformed HTML resilience', () => {
     expect(
       stripHtmlToText('<p>Tom &amp; Jerry &mdash; <i>Episode 1</i></p><p>Next line</p>'),
     ).toBe('Tom & Jerry — Episode 1\n\nNext line');
+    expect(
+      stripHtmlToText('<div>Hello</div><div>World</div>'),
+    ).toBe('Hello\nWorld');
+    expect(
+      stripHtmlToText('<script>bad()</script><div class="ad-banner">Buy</div><div>Safe</div>'),
+    ).toBe('Safe');
+  });
+
+  it('does not duplicate data-p-id onto <hr /> when <hr /> splits a paragraph', () => {
+    const paragraphs = splitIntoParagraphs('<p data-p-id="p1">Before<hr />After</p>');
+    expect(paragraphs).toEqual([
+      { index: 0, paragraphId: 'p1', html: 'Before' },
+      { index: 1, html: '<hr />' },
+      { index: 2, html: 'After' },
+    ]);
   });
 });
 
@@ -164,10 +179,16 @@ describe('Media URL rewriting, sponsored filter, and WorkId helpers', () => {
     expect(rewriteMediaUrl('//media.archiveofourown.org/pic.png', 'https://r.app/api/media/')).toBe(
       'https://r.app/api/media?url=https%3A%2F%2Fmedia.archiveofourown.org%2Fpic.png',
     );
-    // Avoids double-wrapping.
+    // Avoids double-wrapping while honoring custom mediaProxyBase.
     expect(rewriteMediaUrl('/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg')).toBe(
       '/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg',
     );
+    expect(
+      rewriteMediaUrl(
+        '/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg',
+        'https://r.app/api/media',
+      ),
+    ).toBe('https://r.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg');
     expect(rewriteMediaUrl('javascript:alert(1)')).toBeNull();
     expect(rewriteMediaUrl('data:image/png;base64,abc')).toBeNull();
     expect(rewriteMediaUrl('')).toBeNull();

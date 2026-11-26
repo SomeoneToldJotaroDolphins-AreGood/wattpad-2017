@@ -287,6 +287,7 @@ export default function SearchScreen() {
   }, []);
 
   const handleSubmit = () => {
+    lastParamsKeyRef.current = "";
     const q = inputText.trim();
     setSubmittedQuery(q);
     void runSearch({
@@ -361,6 +362,7 @@ export default function SearchScreen() {
     nextFilters: Ao3Filters,
     nextSort: SearchSort,
   ) => {
+    lastParamsKeyRef.current = "";
     const nextSource: SourceFilter = source === "wattpad" ? "ao3" : source;
     const nextQ = inputText.trim();
     const coercedSort = coerceSortForSource(nextSort, nextSource);
@@ -380,6 +382,7 @@ export default function SearchScreen() {
   };
 
   const handleQuickTag = (tag: string) => {
+    lastParamsKeyRef.current = "";
     const nextQ = inputText.trim();
     setSubmittedQuery(nextQ);
     setActiveTag(tag);
@@ -395,6 +398,7 @@ export default function SearchScreen() {
   };
 
   const handleClearTag = () => {
+    lastParamsKeyRef.current = "";
     setActiveTag("");
     void runSearch({
       q: submittedQuery,

@@ -18,6 +18,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import { AppHeader } from "../src/components/AppHeader";
 import { relayClient } from "../src/api/client";
+import { normalizeRelayBaseUrl } from "../src/api/relayClient";
 import { useConfigStore } from "../src/store/useConfigStore";
 import {
   exportLibraryBackup,
@@ -67,9 +68,19 @@ export default function SettingsScreen() {
   useEffect(refreshCacheSize, [refreshCacheSize]);
 
   const handleSaveRelay = useCallback(async () => {
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeRelayBaseUrl(baseUrl);
+    } catch (err) {
+      Alert.alert(
+        "Invalid Relay URL",
+        err instanceof Error ? err.message : "Invalid relay base URL.",
+      );
+      return;
+    }
     setBusy("relay");
     try {
-      await setRelayConfig(baseUrl, secret);
+      await setRelayConfig(normalizedUrl, secret);
       setConnection("idle");
       setConnectionMessage(null);
       Alert.alert("Saved", "Relay settings stored securely on this device.");
@@ -84,8 +95,14 @@ export default function SettingsScreen() {
     setConnection("testing");
     setConnectionMessage(null);
     try {
+      const normalizedUrl = normalizeRelayBaseUrl(baseUrl);
+      if (!normalizedUrl) {
+        setConnection("failed");
+        setConnectionMessage("Relay Base URL is not configured in Settings.");
+        return;
+      }
       // Persist first so the client uses exactly what the user typed.
-      await setRelayConfig(baseUrl, secret);
+      await setRelayConfig(normalizedUrl, secret);
       const result = await relayClient.checkHealth();
       if (result.ok) {
         setConnection("ok");
@@ -157,7 +174,7 @@ export default function SettingsScreen() {
     try {
       const backup = await exportLibraryBackup();
       const dir = new Directory(Paths.cache, "backups");
-      if (!dir.exists) dir.create({ intermediates: true });
+      if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
       const stamp = new Date(backup.exportedAt)
         .toISOString()
         .slice(0, 10);
@@ -332,7 +349,7 @@ export default function SettingsScreen() {
           <View style={styles.group}>
             <Text style={styles.fieldLabel}>AO3 Session Cookie</Text>
             <TextInput
-              style={[styles.input, styles.multilineInput]}
+              style={styles.input}
               value={cookie}
               onChangeText={setCookie}
               placeholder="_otwarchive_session=..."
@@ -340,7 +357,6 @@ export default function SettingsScreen() {
               autoCapitalize="none"
               autoCorrect={false}
               secureTextEntry
-              multiline
             />
             <View style={styles.hairline} />
             <Pressable
@@ -481,10 +497,6 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     fontSize: 14,
     color: TOKENS.colors.textPrimary,
-  },
-  multilineInput: {
-    minHeight: 64,
-    textAlignVertical: "top",
   },
   hairline: {
     height: 1,

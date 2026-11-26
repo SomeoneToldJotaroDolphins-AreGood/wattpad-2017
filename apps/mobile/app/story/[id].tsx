@@ -45,6 +45,7 @@ import {
   downloadWorkOffline,
   type DownloadWorkProgress,
 } from "../../src/db/downloadManager";
+import { deleteLocalCoverFile } from "../../src/db/cacheManager";
 import {
   getDownloadedChapterIds,
   getWorkById,
@@ -69,6 +70,7 @@ export default function StoryDetailScreen() {
 
   const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
   const relaySecret = useConfigStore((s) => s.relaySecret);
+  const configVersion = useConfigStore((s) => s.configVersion);
   const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
 
   const parsed = useMemo(() => (id ? parseWorkId(id) : null), [id]);
@@ -85,6 +87,8 @@ export default function StoryDetailScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [listModalOpen, setListModalOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [heroLocalFailed, setHeroLocalFailed] = useState(false);
+  const [heroRemoteFailed, setHeroRemoteFailed] = useState(false);
 
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadWorkProgress | null>(null);
@@ -117,7 +121,7 @@ export default function StoryDetailScreen() {
   );
 
   const remoteQuery = useQuery({
-    queryKey: ["work", workId, relayBaseUrl],
+    queryKey: ["work", workId, configVersion],
     enabled: Boolean(parsed && isRelayConfigured),
     staleTime: 5 * 60 * 1000,
     retry: 1,
@@ -157,7 +161,12 @@ export default function StoryDetailScreen() {
 
   useEffect(() => {
     setAvatarFailed(false);
-  }, [work?.author.avatarUrl]);
+  }, [work?.author.avatarUrl, configVersion]);
+
+  useEffect(() => {
+    setHeroLocalFailed(false);
+    setHeroRemoteFailed(false);
+  }, [localRecord?.localCoverUri, work?.coverUrl, configVersion]);
 
   const inLibrary = Boolean(localRecord);
   const totalChapters = work
@@ -171,19 +180,31 @@ export default function StoryDetailScreen() {
 
   const coverHeroSource = useMemo(() => {
     if (!work) return null;
-    if (localRecord?.localCoverUri) {
-      return { uri: localRecord.localCoverUri };
+    if (localRecord?.localCoverUri && !heroLocalFailed) {
+      return {
+        kind: "local" as const,
+        source: { uri: localRecord.localCoverUri },
+      };
     }
-    if (work.coverUrl) {
-      return relayClient.getMediaRequest(work.coverUrl);
+    if (work.coverUrl && !heroRemoteFailed) {
+      const req = relayClient.getMediaRequest(work.coverUrl);
+      if (req) {
+        return { kind: "remote" as const, source: req };
+      }
     }
     return null;
-  }, [work, localRecord?.localCoverUri]);
+  }, [
+    work,
+    localRecord?.localCoverUri,
+    heroLocalFailed,
+    heroRemoteFailed,
+    configVersion,
+  ]);
 
   const authorAvatarSource = useMemo(() => {
     if (!work?.author.avatarUrl || avatarFailed) return null;
     return relayClient.getMediaRequest(work.author.avatarUrl);
-  }, [work?.author.avatarUrl, avatarFailed]);
+  }, [work?.author.avatarUrl, avatarFailed, configVersion]);
 
   const handleToggleLibrary = async () => {
     if (!work) return;
@@ -201,10 +222,27 @@ export default function StoryDetailScreen() {
 
   const handleRead = async (chapter?: ChapterStub) => {
     if (!work) return;
-    const targetChapterId =
-      chapter?.id ??
-      localRecord?.progress?.chapterId ??
-      work.chapters[0]?.id;
+    let targetChapterId = chapter?.id;
+    if (!targetChapterId) {
+      const savedProgress = localRecord?.progress;
+      if (savedProgress) {
+        const matchesSaved =
+          work.chapters.length === 0 ||
+          work.chapters.some((ch) => ch.id === savedProgress.chapterId);
+        if (matchesSaved) {
+          targetChapterId = savedProgress.chapterId;
+        } else {
+          const fallbackIdx = Math.max(
+            0,
+            Math.min(savedProgress.chapterIndex, work.chapters.length - 1),
+          );
+          targetChapterId = work.chapters[fallbackIdx]?.id;
+        }
+      }
+      if (!targetChapterId) {
+        targetChapterId = work.chapters[0]?.id;
+      }
+    }
 
     if (!targetChapterId) {
       Alert.alert(
@@ -371,8 +409,12 @@ export default function StoryDetailScreen() {
           text: "Remove",
           style: "destructive",
           onPress: () => {
+            const coverUri = localRecord?.localCoverUri;
             void removeWorkFromLibrary(work.id)
-              .then(loadLocalState)
+              .then(() => {
+                deleteLocalCoverFile(coverUri);
+                return loadLocalState();
+              })
               .catch(() => {
                 Alert.alert("Library Error", "Could not remove story.");
               });
@@ -469,10 +511,17 @@ export default function StoryDetailScreen() {
         >
           {coverHeroSource ? (
             <Image
-              source={coverHeroSource}
+              source={coverHeroSource.source}
               style={StyleSheet.absoluteFill}
               resizeMode="cover"
               blurRadius={18}
+              onError={() => {
+                if (coverHeroSource.kind === "local") {
+                  setHeroLocalFailed(true);
+                } else {
+                  setHeroRemoteFailed(true);
+                }
+              }}
             />
           ) : null}
           <View style={styles.heroScrim} />

@@ -56,7 +56,7 @@ export function createDiscoverRoute(deps: DiscoverRouteDeps): Hono {
         warnings.push('AO3 discover is temporarily unavailable.');
       }
 
-      if (shelves.length === 0 && warnings.length > 0) {
+      if (wpSettled.status === 'rejected' && ao3Settled.status === 'rejected') {
         return c.json({ error: warnings.join(' ') }, 502);
       }
 

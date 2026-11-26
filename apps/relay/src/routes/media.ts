@@ -101,6 +101,9 @@ export function createMediaRoute(deps: MediaRouteDeps = {}): Hono {
         ) {
           const location = upstream.headers.get('location')!;
           await upstream.body?.cancel().catch(() => undefined);
+          if (hop === MAX_REDIRECTS) {
+            return c.json({ error: 'Too many redirects' }, 502);
+          }
           let resolved: string;
           try {
             resolved = new URL(location, currentUrl).toString();
@@ -138,22 +141,66 @@ export function createMediaRoute(deps: MediaRouteDeps = {}): Hono {
     }
 
     const contentLengthHeader = upstream.headers.get('content-length');
-    if (contentLengthHeader) {
-      const length = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(length) && length > MAX_MEDIA_BYTES) {
-        return c.json({ error: 'Media exceeds maximum size' }, 413);
-      }
+    const declaredLength = contentLengthHeader
+      ? Number.parseInt(contentLengthHeader, 10)
+      : Number.NaN;
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_MEDIA_BYTES) {
+      await upstream.body?.cancel().catch(() => undefined);
+      return c.json({ error: 'Media exceeds maximum size' }, 413);
     }
 
     const headers = new Headers();
     headers.set('Content-Type', contentType);
-    headers.set('Cache-Control', 'public, max-age=604800');
+    headers.set('Cache-Control', 'private, max-age=604800');
+    headers.set('Vary', 'X-Relay-Secret');
     headers.set('X-Content-Type-Options', 'nosniff');
-    if (contentLengthHeader) {
-      headers.set('Content-Length', contentLengthHeader);
+
+    if (
+      contentLengthHeader &&
+      Number.isFinite(declaredLength) &&
+      declaredLength >= 0
+    ) {
+      headers.set('Content-Length', String(declaredLength));
+      return new Response(upstream.body, {
+        status: 200,
+        headers,
+      });
     }
 
-    return new Response(upstream.body, {
+    // Without a valid Content-Length header, read with a hard byte cap so
+    // oversized chunked streams return 413 cleanly before headers are sent.
+    if (!upstream.body) {
+      return new Response(null, { status: 200, headers });
+    }
+    const reader = upstream.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_MEDIA_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          return c.json({ error: 'Media exceeds maximum size' }, 413);
+        }
+        chunks.push(value);
+      }
+    } catch {
+      await reader.cancel().catch(() => undefined);
+      return c.json({ error: 'Upstream media request failed' }, 502);
+    }
+
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    headers.set('Content-Length', String(totalBytes));
+
+    return new Response(combined, {
       status: 200,
       headers,
     });

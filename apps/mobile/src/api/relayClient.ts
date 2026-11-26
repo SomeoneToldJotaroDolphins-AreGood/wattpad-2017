@@ -84,12 +84,13 @@ export function resolveRelayMediaUrl(
 
   try {
     const parsed = new URL(normalized);
-    const baseParsed = new URL(base);
     if (
-      parsed.origin === baseParsed.origin &&
-      parsed.pathname.startsWith("/api/media")
+      parsed.pathname.endsWith("/api/media") &&
+      parsed.searchParams.has("url")
     ) {
-      return normalized;
+      const innerUrl = parsed.searchParams.get("url")?.trim();
+      if (!innerUrl) return null;
+      return `${base}/api/media?url=${encodeURIComponent(innerUrl)}`;
     }
     return `${base}/api/media?url=${encodeURIComponent(normalized)}`;
   } catch {
@@ -100,6 +101,23 @@ export function resolveRelayMediaUrl(
 export interface RelayClientOptions {
   getConfig: () => RelayAuthConfig;
   fetchImpl?: typeof fetch;
+}
+
+function parseRetryAfterHeaderSeconds(
+  headerValue: string | null,
+): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const sec = Number.parseInt(trimmed, 10);
+    return Number.isFinite(sec) && sec > 0 ? sec : undefined;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const diffSec = Math.ceil((parsedDate - Date.now()) / 1000);
+    return diffSec > 0 ? diffSec : undefined;
+  }
+  return undefined;
 }
 
 export class RelayClient {
@@ -115,11 +133,18 @@ export class RelayClient {
     uri: string;
     headers: Record<string, string>;
   } | null {
+    const trimmedRaw = rawUrl?.trim();
+    if (!trimmedRaw) return null;
+    if (trimmedRaw.startsWith("file://")) {
+      return { uri: trimmedRaw, headers: {} };
+    }
+
     const { baseUrl, secret } = this.getConfig();
-    if (!baseUrl || !secret) return null;
+    const trimmedSecret = secret.trim();
+    if (!baseUrl.trim() || !trimmedSecret) return null;
     let uri: string | null = null;
     try {
-      uri = resolveRelayMediaUrl(rawUrl, baseUrl);
+      uri = resolveRelayMediaUrl(trimmedRaw, baseUrl);
     } catch {
       return null;
     }
@@ -130,7 +155,7 @@ export class RelayClient {
     return {
       uri,
       headers: {
-        "X-Relay-Secret": secret,
+        "X-Relay-Secret": trimmedSecret,
       },
     };
   }
@@ -177,13 +202,21 @@ export class RelayClient {
         const body = (await response.json()) as {
           error?: string;
           retryAfterSeconds?: number;
+          retryAfterSec?: number;
         };
         if (body.error) message = body.error;
         if (typeof body.retryAfterSeconds === "number") {
           retryAfterSeconds = body.retryAfterSeconds;
+        } else if (typeof body.retryAfterSec === "number") {
+          retryAfterSeconds = body.retryAfterSec;
         }
       } catch {
         // Ignore non-JSON error body
+      }
+      if (retryAfterSeconds === undefined) {
+        retryAfterSeconds = parseRetryAfterHeaderSeconds(
+          response.headers.get("retry-after"),
+        );
       }
       throw new RelayError(response.status, message, retryAfterSeconds);
     }

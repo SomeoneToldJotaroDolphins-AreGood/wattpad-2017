@@ -2,11 +2,12 @@
  * Pure validation + merge planning for library JSON backups.
  * No Expo imports so it can be unit-tested under Node.
  */
-import type {
-  ChapterStub,
-  UnifiedChapter,
-  UnifiedWork,
-  WorkId,
+import {
+  parseWorkId,
+  type ChapterStub,
+  type UnifiedChapter,
+  type UnifiedWork,
+  type WorkId,
 } from "@wattpad2017/shared";
 import type {
   LibraryStatus,
@@ -37,17 +38,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isWorkId(value: unknown): value is WorkId {
-  return (
-    typeof value === "string" &&
-    (value.startsWith("wp:") || value.startsWith("ao3:")) &&
-    value.length > 4
-  );
+  return typeof value === "string" && parseWorkId(value) !== null;
 }
 
 function parseWork(raw: unknown): UnifiedWork | null {
   if (!isRecord(raw)) return null;
   if (!isWorkId(raw.id)) return null;
-  if (raw.source !== "wattpad" && raw.source !== "ao3") return null;
+  const parsedId = parseWorkId(raw.id);
+  if (!parsedId || (raw.source !== "wattpad" && raw.source !== "ao3")) return null;
+  if (parsedId.source !== raw.source) return null;
   if (typeof raw.sourceId !== "string" || typeof raw.title !== "string") return null;
   if (!isRecord(raw.author) || typeof raw.author.name !== "string") return null;
   if (!isRecord(raw.stats) || !isRecord(raw.tags)) return null;

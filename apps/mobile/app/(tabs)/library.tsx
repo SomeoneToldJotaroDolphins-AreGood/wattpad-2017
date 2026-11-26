@@ -38,6 +38,7 @@ import {
   downloadWorkOffline,
   type DownloadWorkProgress,
 } from "../../src/db/downloadManager";
+import { deleteLocalCoverFile } from "../../src/db/cacheManager";
 import { seedDemoLibraryIfEmpty } from "../../src/db/mockSeed";
 import {
   countUnreadUpdates,
@@ -259,7 +260,10 @@ export default function LibraryScreen() {
           style: "destructive",
           onPress: () => {
             void removeWorkFromLibrary(record.work.id)
-              .then(loadLibrary)
+              .then(() => {
+                deleteLocalCoverFile(record.localCoverUri);
+                return loadLibrary();
+              })
               .catch(() => {
                 Alert.alert("Library Error", "Could not remove story.");
               });
@@ -319,6 +323,14 @@ export default function LibraryScreen() {
 
     if (controller.signal.aborted) return;
 
+    if (workToDownload.chapters.length === 0) {
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null;
+      }
+      Alert.alert("Nothing to Download", "This work has no chapters listed.");
+      return;
+    }
+
     setDownloadProgress({
       workId: workToDownload.id,
       completed: 0,
@@ -329,11 +341,24 @@ export default function LibraryScreen() {
     });
 
     try {
-      await downloadWorkOffline(workToDownload, {
+      const result = await downloadWorkOffline(workToDownload, {
         signal: controller.signal,
         onProgress: setDownloadProgress,
       });
       await loadLibrary();
+      if (!result.aborted) {
+        if (result.rateLimited) {
+          Alert.alert(
+            "Download Paused",
+            `AO3 rate limit reached — saved ${result.downloaded + result.skipped} of ${workToDownload.chapters.length} chapters. Resume anytime.`,
+          );
+        } else if (result.failed > 0) {
+          Alert.alert(
+            "Download Incomplete",
+            `Saved ${result.downloaded + result.skipped} chapters (${result.failed} unavailable or locked).`,
+          );
+        }
+      }
     } catch {
       if (!controller.signal.aborted) {
         Alert.alert("Download Failed", "Could not finish offline download.");

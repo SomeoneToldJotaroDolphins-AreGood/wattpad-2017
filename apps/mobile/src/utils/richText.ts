@@ -105,8 +105,11 @@ export function parseParagraphHtml(html: string): RichNode[] {
         flush();
         quoted = Math.max(0, quoted + (closing ? -1 : 1));
         break;
+      case "p":
+        if (closing) flush();
+        break;
       default:
-        // p and unknown wrappers carry no inline styling.
+        // Unknown wrappers carry no inline styling.
         break;
     }
   }

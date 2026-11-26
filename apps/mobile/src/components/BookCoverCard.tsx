@@ -12,6 +12,7 @@ import {
 import { Check } from "lucide-react-native";
 import type { UnifiedWork } from "@wattpad2017/shared";
 import { relayClient } from "../api/client";
+import { useConfigStore } from "../store/useConfigStore";
 import { TOKENS } from "../theme/tokens";
 import { getAo3CoverPalette } from "../utils/format";
 
@@ -137,23 +138,31 @@ export function BookCoverCard({
   onPress,
   onLongPress,
 }: BookCoverCardProps) {
-  const [imageError, setImageError] = useState(false);
+  const configVersion = useConfigStore((s) => s.configVersion);
+  const [localError, setLocalError] = useState(false);
+  const [remoteError, setRemoteError] = useState(false);
 
   useEffect(() => {
-    setImageError(false);
-  }, [localCoverUri, work.coverUrl]);
+    setLocalError(false);
+    setRemoteError(false);
+  }, [localCoverUri, work.coverUrl, configVersion]);
 
-  const imageSource = (() => {
-    if (imageError) return null;
-    if (localCoverUri) {
-      return { uri: localCoverUri };
+  const activeImage = (() => {
+    if (localCoverUri && !localError) {
+      return {
+        kind: "local" as const,
+        source: { uri: localCoverUri },
+      };
     }
-    if (work.coverUrl) {
+    if (work.coverUrl && !remoteError) {
       const req = relayClient.getMediaRequest(work.coverUrl);
       if (req) {
         return {
-          uri: req.uri,
-          headers: req.headers,
+          kind: "remote" as const,
+          source: {
+            uri: req.uri,
+            headers: req.headers,
+          },
         };
       }
     }
@@ -171,12 +180,18 @@ export function BookCoverCard({
         style,
       ]}
     >
-      {imageSource ? (
+      {activeImage ? (
         <Image
-          source={imageSource}
+          source={activeImage.source}
           style={styles.coverImage}
           resizeMode="cover"
-          onError={() => setImageError(true)}
+          onError={() => {
+            if (activeImage.kind === "local") {
+              setLocalError(true);
+            } else {
+              setRemoteError(true);
+            }
+          }}
         />
       ) : (
         <GeneratedCoverCard work={work} compact={compact} />

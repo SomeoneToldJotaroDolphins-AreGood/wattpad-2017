@@ -146,4 +146,41 @@ describe('WattpadAdapter', () => {
     const comments = await adapter.getComments('123', 'p1', PROXY_BASE, 'a1');
     expect(comments).toEqual([]);
   });
+
+  it('leaves prev/next undefined for unmatched chapterId and supports 1-indexed storytext pagination', async () => {
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v3/stories/123')) {
+        return new Response(
+          JSON.stringify({
+            id: '123',
+            title: 'Clockwork',
+            parts: [
+              { id: 'p1', title: 'Part One' },
+              { id: 'p2', title: 'Part Two' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('id=p999')) {
+        if (url.includes('page=0') || url.includes('page=1')) {
+          return new Response('<p>Page one.</p>', { status: 200 });
+        }
+        if (url.includes('page=2')) {
+          return new Response('<p>Page two.</p>', { status: 200 });
+        }
+        return new Response('', { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const chapter = await adapter.getChapter('123', 'p999', PROXY_BASE);
+
+    expect(chapter.index).toBe(0);
+    expect(chapter.prevChapterId).toBeUndefined();
+    expect(chapter.nextChapterId).toBeUndefined();
+    expect(chapter.paragraphs.map((p) => p.html)).toEqual(['Page one.', 'Page two.']);
+  });
 });

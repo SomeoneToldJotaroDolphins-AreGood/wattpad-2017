@@ -20,7 +20,6 @@ import * as Brightness from "expo-brightness";
 import {
   ArrowLeft,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   List,
   Lock,
@@ -31,10 +30,12 @@ import {
 } from "lucide-react-native";
 import {
   parseWorkId,
+  stripHtmlToText,
   type UnifiedChapter,
   type UnifiedComment,
   type UnifiedParagraph,
   type UnifiedWork,
+  type WorkId,
 } from "@wattpad2017/shared";
 import { relayClient } from "../../src/api/client";
 import { ReaderCommentsSheet } from "../../src/components/ReaderCommentsSheet";
@@ -57,8 +58,8 @@ import {
   buildPages,
   clampPageIndex,
   pageIndexOfParagraph,
+  type ReaderPage,
 } from "../../src/utils/paging";
-import { stripHtmlToText } from "@wattpad2017/shared";
 
 const SAVE_INTERVAL_MS = 3000;
 const PARAGRAPH_GAP = 16;
@@ -102,9 +103,15 @@ function NoteBox({ label, html, palette, fontSize }: NoteBoxProps) {
 export default function ReaderScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ chapterId: string; workId?: string }>();
+  const params = useLocalSearchParams<{
+    chapterId: string;
+    workId?: string | string[];
+  }>();
   const rawChapterId = params.chapterId;
   const chapterId = Array.isArray(rawChapterId) ? rawChapterId[0] : rawChapterId;
+  const workIdParam = Array.isArray(params.workId)
+    ? params.workId[0]
+    : params.workId;
 
   const theme = useReaderStore((s) => s.theme);
   const oledNight = useReaderStore((s) => s.oledNight);
@@ -148,21 +155,26 @@ export default function ReaderScreen() {
 
   const scrollRef = useRef<ScrollViewInstance>(null);
   const scrollOffsetRef = useRef(0);
+  const maxScrollRef = useRef(0);
   const pendingRestoreRef = useRef<{ scrollOffset: number; pageIndex: number } | null>(null);
   const restoredRef = useRef(false);
   const chapterRef = useRef<UnifiedChapter | null>(null);
   const workRef = useRef<UnifiedWork | null>(null);
   const votedRef = useRef(false);
   const pageIndexRef = useRef(0);
+  const pagesRef = useRef<ReaderPage[]>([]);
+  const readingModeRef = useRef(readingMode);
   const paragraphHeightsRef = useRef<number[]>([]);
   const commentsAbortRef = useRef<AbortController | null>(null);
   const isRelayConfiguredRef = useRef(isRelayConfigured);
   const scrollAnchorRef = useRef(0);
+  const pendingSyncToPagingRef = useRef(false);
 
   chapterRef.current = chapter;
   workRef.current = work;
   votedRef.current = voted;
   pageIndexRef.current = pageIndex;
+  readingModeRef.current = readingMode;
   paragraphHeightsRef.current = paragraphHeights;
   isRelayConfiguredRef.current = isRelayConfigured;
 
@@ -175,17 +187,20 @@ export default function ReaderScreen() {
     const totalParts = currentWork?.chapters.length || currentWork?.stats.parts || 1;
     const heights = paragraphHeightsRef.current;
     const totalHeight = heights.reduce((sum, h) => sum + h + PARAGRAPH_GAP, 0);
-    const withinChapter =
-      totalHeight > 0
-        ? Math.max(0, Math.min(1, scrollOffsetRef.current / totalHeight))
-        : 0;
-    const percentComplete = Math.max(
-      0,
-      Math.min(
-        1,
-        computeReadingProgress(currentChapter.index, totalParts) -
-          (1 - withinChapter) / Math.max(1, totalParts),
-      ),
+    const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
+    let withinChapter = 0;
+    if (readingModeRef.current === "paging" && pagesRef.current.length > 0) {
+      withinChapter = clamp01((pageIndexRef.current + 1) / pagesRef.current.length);
+    } else if (maxScrollRef.current > 0) {
+      withinChapter = clamp01(scrollOffsetRef.current / maxScrollRef.current);
+    } else if (totalHeight > 0) {
+      withinChapter = clamp01(scrollOffsetRef.current / totalHeight);
+    } else if (currentChapter.paragraphs.length === 0) {
+      withinChapter = 1;
+    }
+    const percentComplete = clamp01(
+      computeReadingProgress(currentChapter.index, totalParts) -
+        (1 - withinChapter) / Math.max(1, totalParts),
     );
     const snapshot = {
       workId: currentChapter.workId,
@@ -222,15 +237,20 @@ export default function ReaderScreen() {
       setOffline(false);
       restoredRef.current = false;
       pendingRestoreRef.current = null;
+      pendingSyncToPagingRef.current = false;
       scrollOffsetRef.current = 0;
+      maxScrollRef.current = 0;
       setPageIndex(0);
       setMeasurePass(false);
       setHeaderHeight(0);
       setFooterHeight(0);
 
+      const parsed = workIdParam ? parseWorkId(workIdParam) : null;
+      const scopedWorkId = parsed ? (workIdParam as WorkId) : undefined;
+
       let cached: UnifiedChapter | null = null;
       try {
-        cached = await getChapter(chapterId);
+        cached = await getChapter(chapterId, scopedWorkId);
       } catch {
         cached = null;
       }
@@ -238,7 +258,6 @@ export default function ReaderScreen() {
 
       let loaded = cached;
       if (!loaded) {
-        const parsed = params.workId ? parseWorkId(params.workId) : null;
         if (!parsed || !isRelayConfiguredRef.current) {
           setError(
             isRelayConfiguredRef.current
@@ -300,8 +319,7 @@ export default function ReaderScreen() {
       controller.abort();
       commentsAbortRef.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapterId]);
+  }, [chapterId, workIdParam]);
 
   // Persist position every 3s and on unmount.
   useEffect(() => {
@@ -382,6 +400,8 @@ export default function ReaderScreen() {
     footerHeight,
   ]);
 
+  pagesRef.current = pages;
+
   const safePageIndex = clampPageIndex(pageIndex, pages.length);
 
   const measureParagraph = useCallback(
@@ -424,16 +444,13 @@ export default function ReaderScreen() {
     const from = prevModeRef.current;
     prevModeRef.current = readingMode;
     if (!chapter || !restoredRef.current) return;
-    if (from === "scroll" && readingMode === "paging" && pages.length > 0) {
-      setPageIndex(
-        clampPageIndex(
-          pageIndexOfParagraph(pages, scrollAnchorRef.current),
-          pages.length,
-        ),
-      );
+    if (from === "scroll" && readingMode === "paging") {
+      pendingSyncToPagingRef.current = true;
     } else if (from === "paging" && readingMode === "scroll") {
+      pendingSyncToPagingRef.current = false;
       const heights = paragraphHeightsRef.current;
-      const page = pages[clampPageIndex(pageIndexRef.current, pages.length)];
+      const lastPages = pagesRef.current;
+      const page = lastPages[clampPageIndex(pageIndexRef.current, lastPages.length)];
       if (page) {
         let offset = 0;
         for (let i = 0; i < page.startIndex && i < heights.length; i++) {
@@ -445,12 +462,32 @@ export default function ReaderScreen() {
         });
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readingMode, pages, chapter]);
+  }, [readingMode, chapter]);
+
+  useEffect(() => {
+    if (
+      readingMode === "paging" &&
+      pendingSyncToPagingRef.current &&
+      pages.length > 0
+    ) {
+      pendingSyncToPagingRef.current = false;
+      setPageIndex(
+        clampPageIndex(
+          pageIndexOfParagraph(pages, scrollAnchorRef.current),
+          pages.length,
+        ),
+      );
+    }
+  }, [readingMode, pages]);
 
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      scrollOffsetRef.current = contentOffset.y;
+      maxScrollRef.current = Math.max(
+        0,
+        contentSize.height - layoutMeasurement.height,
+      );
       // Keep the paging anchor roughly in sync so mode switches land nearby.
       const heights = paragraphHeightsRef.current;
       if (heights.length > 0) {
@@ -690,7 +727,20 @@ export default function ReaderScreen() {
             })
           }
         >
-          {currentPage ? (
+          {paragraphs.length === 0 ? (
+            <ScrollView
+              style={styles.pageInner}
+              contentContainerStyle={styles.pageInnerContent}
+              showsVerticalScrollIndicator={false}
+              onLayout={(e) => setContentWidth(e.nativeEvent.layout.width)}
+            >
+              {chapterHeader}
+              <Text style={[styles.emptyChapterText, { color: palette.secondary }]}>
+                No readable text in this chapter.
+              </Text>
+              {chapterFooter}
+            </ScrollView>
+          ) : currentPage ? (
             <ScrollView
               style={styles.pageInner}
               contentContainerStyle={styles.pageInnerContent}
@@ -745,14 +795,15 @@ export default function ReaderScreen() {
             showsVerticalScrollIndicator={false}
             onLayout={(event) => setContentWidth(event.nativeEvent.layout.width)}
           >
-            <View style={{ width: contentWidth || undefined }}>
+            <Pressable
+              onPress={toggleChrome}
+              style={{ width: contentWidth || undefined }}
+            >
               {chapterHeader}
               {paragraphs.map((p, i) => renderParagraph(p, i))}
               {chapterFooter}
-            </View>
+            </Pressable>
           </ScrollView>
-          {/* Viewport-anchored center tap zone (outside scroll content). */}
-          <Pressable style={styles.centerTapZone} onPress={toggleChrome} />
         </View>
       )}
 
@@ -1017,12 +1068,10 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
   },
-  centerTapZone: {
-    position: "absolute",
-    left: "30%",
-    right: "30%",
-    top: "35%",
-    bottom: "35%",
+  emptyChapterText: {
+    fontSize: 14,
+    textAlign: "center",
+    paddingVertical: 24,
   },
   pageContainer: {
     flex: 1,

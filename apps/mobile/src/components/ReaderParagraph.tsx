@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Image,
   Platform,
@@ -11,6 +11,7 @@ import type { UnifiedParagraph } from "@wattpad2017/shared";
 import { MessageCircle } from "lucide-react-native";
 import { relayClient } from "../api/client";
 import type { ReaderPalette } from "../theme/tokens";
+import { useConfigStore } from "../store/useConfigStore";
 import type { ReaderFontKey, ReaderLineSpacing } from "../store/useReaderStore";
 import { parseParagraphHtml } from "../utils/richText";
 
@@ -54,11 +55,16 @@ export function ReaderParagraph({
   contentWidth,
   onCommentsPress,
 }: ReaderParagraphProps) {
+  const configVersion = useConfigStore((s) => s.configVersion);
   const nodes = useMemo(
     () => parseParagraphHtml(paragraph.html),
     [paragraph.html],
   );
   const [failedImages, setFailedImages] = useState<Record<string, true>>({});
+
+  useEffect(() => {
+    setFailedImages({});
+  }, [paragraph.html, configVersion]);
 
   const family = resolveReaderFontFamily(fontFamily);
   const lineHeight = Math.round(fontSize * LINE_HEIGHT_MULTIPLIER[lineSpacing]);
@@ -90,7 +96,10 @@ export function ReaderParagraph({
               <Image
                 key={nodeIndex}
                 source={source}
-                style={[styles.inlineImage, { width: contentWidth }]}
+                style={[
+                  styles.inlineImage,
+                  contentWidth > 0 ? { maxWidth: contentWidth } : undefined,
+                ]}
                 resizeMode="contain"
                 onError={() =>
                   setFailedImages((prev) => ({ ...prev, [node.url]: true }))
@@ -160,6 +169,7 @@ const styles = StyleSheet.create({
     marginVertical: 10,
   },
   inlineImage: {
+    width: "100%",
     height: 220,
     marginVertical: 6,
   },

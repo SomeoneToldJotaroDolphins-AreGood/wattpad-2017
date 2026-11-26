@@ -3,6 +3,7 @@ import { defaultSleep } from "./downloadEngine";
 import {
   getLibraryWorks,
   insertUpdateEvent,
+  setWorkLastCheckedAt,
   setWorkUnreadFlag,
   upsertWork,
 } from "./schema";
@@ -33,7 +34,7 @@ export function checkLibraryUpdates(
           sourceId: record.work.sourceId,
           status: record.work.status,
           knownChapterIds: stubsToKnownIds(record.work.chapters),
-          knownChapterCount: record.work.chapters.length,
+          knownChapterCount: record.work.chapters.length || record.work.stats.parts,
         }));
       },
       fetchWork: (target, signal) =>
@@ -54,7 +55,7 @@ export function checkLibraryUpdates(
           }
           await setWorkUnreadFlag(result.workId, true);
         } else {
-          await setWorkUnreadFlag(result.workId, false);
+          await setWorkLastCheckedAt(result.workId, Date.now());
         }
       },
       sleep: defaultSleep,

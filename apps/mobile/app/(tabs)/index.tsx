@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -85,6 +85,7 @@ export default function HomeScreen() {
 
   const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
   const relaySecret = useConfigStore((s) => s.relaySecret);
+  const configVersion = useConfigStore((s) => s.configVersion);
   const pinnedFandoms = useConfigStore((s) => s.pinnedFandoms);
   const addPinnedFandom = useConfigStore((s) => s.addPinnedFandom);
   const removePinnedFandom = useConfigStore((s) => s.removePinnedFandom);
@@ -121,7 +122,7 @@ export default function HomeScreen() {
   );
 
   const discoverQuery = useQuery({
-    queryKey: ["discover", sourceFilter, relayBaseUrl],
+    queryKey: ["discover", sourceFilter, configVersion],
     enabled: isRelayConfigured && activeTab === "recommended",
     staleTime: 5 * 60 * 1000,
     retry: 1,
@@ -300,6 +301,7 @@ export default function HomeScreen() {
           {featuredWorks.length > 0 ? (
             <View style={styles.featuredWrapper}>
               <FlatList
+                key={sourceFilter}
                 data={featuredWorks}
                 keyExtractor={(item) => `featured:${item.id}`}
                 horizontal
@@ -502,10 +504,18 @@ function FeaturedBannerSlide({
   width: number;
   onPress: () => void;
 }) {
+  const configVersion = useConfigStore((s) => s.configVersion);
+  const [bannerImgError, setBannerImgError] = useState(false);
+
+  useEffect(() => {
+    setBannerImgError(false);
+  }, [work.coverUrl, configVersion]);
+
   const height = Math.round(width * (9 / 16));
-  const mediaRequest = work.coverUrl
-    ? relayClient.getMediaRequest(work.coverUrl)
-    : null;
+  const mediaRequest =
+    work.coverUrl && !bannerImgError
+      ? relayClient.getMediaRequest(work.coverUrl)
+      : null;
   const ao3Palette = getAo3CoverPalette(work.tags.fandoms, work.title);
   const hook = stripHtmlToText(work.summary);
 
@@ -529,6 +539,7 @@ function FeaturedBannerSlide({
           style={StyleSheet.absoluteFill}
           resizeMode="cover"
           blurRadius={16}
+          onError={() => setBannerImgError(true)}
         />
       ) : null}
       <View style={styles.bannerScrim} />

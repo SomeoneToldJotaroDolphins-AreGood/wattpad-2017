@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { RefreshCw } from "lucide-react-native";
 import type { WorkId } from "@wattpad2017/shared";
 import { AppHeader } from "../../src/components/AppHeader";
@@ -17,13 +17,11 @@ import {
   TopSubTabBar,
   type SubTabItem,
 } from "../../src/components/TopSubTabBar";
-import { relayClient } from "../../src/api/client";
 import {
   countUnreadUpdates,
   getLibraryWorks,
   getUpdateEvents,
-  getWorkById,
-  markAllUpdateEventsSeen,
+  markWorkUpdateEventsSeen,
   type LibraryWorkRecord,
   type UpdateEventRecord,
 } from "../../src/db/schema";
@@ -94,12 +92,17 @@ export default function UpdatesScreen() {
     await refreshBadge();
   }, [refreshBadge]);
 
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
   useEffect(() => {
-    void load();
     return () => {
       abortRef.current?.abort();
     };
-  }, [load]);
+  }, []);
 
   const runCheck = useCallback(async () => {
     if (checking) return;
@@ -133,8 +136,8 @@ export default function UpdatesScreen() {
   const openEvent = useCallback(
     async (row: EventRow) => {
       try {
-        await markAllUpdateEventsSeen();
-        await refreshBadge();
+        await markWorkUpdateEventsSeen(row.event.workId);
+        await load();
       } catch {
         // Seen-state is cosmetic.
       }
@@ -145,7 +148,7 @@ export default function UpdatesScreen() {
         });
       }
     },
-    [router, refreshBadge],
+    [router, load],
   );
 
   const renderEvent = ({ item }: { item: EventRow }) => {
@@ -156,7 +159,12 @@ export default function UpdatesScreen() {
         onPress={() => void openEvent(item)}
       >
         {record ? (
-          <BookCoverCard work={record.work} localCoverUri={record.localCoverUri} width={40} />
+          <BookCoverCard
+            work={record.work}
+            localCoverUri={record.localCoverUri}
+            width={40}
+            compact
+          />
         ) : (
           <View style={styles.eventCoverFallback} />
         )}

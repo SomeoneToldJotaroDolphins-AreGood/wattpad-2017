@@ -21,6 +21,7 @@ import {
 } from "../../src/db/schema";
 import { useConfigStore } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
+import { computeReadingProgress } from "../../src/utils/format";
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -143,22 +144,36 @@ export default function ProfileScreen() {
           </Text>
         ) : (
           <View style={styles.recentGrid}>
-            {recent.map((record) => (
-              <BookCoverCard
-                key={record.work.id}
-                work={record.work}
-                localCoverUri={record.localCoverUri}
-                progress={record.progress?.percentComplete ?? 0}
-                showProgressBar
-                width={104}
-                onPress={() =>
-                  router.push({
-                    pathname: "/story/[id]",
-                    params: { id: record.work.id },
-                  })
+            {recent.map((record) => {
+              const progress = (() => {
+                if (!record.progress) return 0;
+                const raw = record.progress.percentComplete;
+                if (raw > 0) {
+                  const normalized = raw > 1 ? raw / 100 : raw;
+                  return Math.min(1, Math.max(0, normalized));
                 }
-              />
-            ))}
+                return computeReadingProgress(
+                  record.progress.chapterIndex,
+                  record.work.stats.parts || record.work.chapters.length,
+                );
+              })();
+              return (
+                <BookCoverCard
+                  key={record.work.id}
+                  work={record.work}
+                  localCoverUri={record.localCoverUri}
+                  progress={progress}
+                  showProgressBar
+                  width={104}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/story/[id]",
+                      params: { id: record.work.id },
+                    })
+                  }
+                />
+              );
+            })}
           </View>
         )}
         <View style={styles.bottomPad} />
