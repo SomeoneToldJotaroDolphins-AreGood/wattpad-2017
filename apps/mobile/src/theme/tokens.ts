@@ -1,62 +1,74 @@
 /**
- * Exact 2017 Wattpad visual tokens (pre-2018 rebrand era: Material 1 / iOS 10–11).
- * Flat orange-on-white, crisp 2px–4px radii, 1px hairlines, zero glassmorphism.
+ * Authentic 2017 Wattpad v6.x visual tokens (verified against pre-rebrand APK
+ * `resources.arsc` and October 2017 Play Store screenshots).
+ * Classic Wattpad orange (#FF9912 / #FF8C00), #00B2B2 teal tabs/progress,
+ * #F8F7F2 warm paper canvas, #DED8CF hairlines, flat Material 1 geometry.
  */
 export const TOKENS = {
   colors: {
-    brandOrange: "#FF500A",
-    brandOrangePressed: "#E04305",
-    completedTeal: "#00B2B2",
+    brandOrange: "#FF9912", // wattpad_orange
+    brandOrangePressed: "#FF8C00", // wattpad_dark_orange (also active bottom tab tint)
+    brandOrangeDeep: "#D25D07", // action_bar_menu_item_pressed
+    brandOrangeLink: "#FF8E10", // discover_carousel_view_all_text
+    wattpadRed: "#FF500A", // wattpad_red (2017 APK accent)
+    completedTeal: "#00B2B2", // wattpad_teal (sub-tab underline, progress bars, completed badge)
+    tealDark: "#008286", // wattpad_dark_teal
+    notificationRed: "#EF3B3B", // nav_tab_notification_indicator
     /** Used exclusively as a 16px-tall corner AO3 pill on AO3 cards/covers. */
     ao3Crimson: "#990000",
 
     bgPrimary: "#FFFFFF",
-    bgSectionBand: "#F2F2F2",
-    bgLibraryCanvas: "#FAFAFA",
-    bgChip: "#EEEEEE",
-    borderHairline: "#E5E5E5",
-    borderCover: "#E0E0E0",
-    borderButton: "#CCCCCC",
+    bgSectionBand: "#EEEDE5", // placeholder_fill
+    bgLibraryCanvas: "#F8F7F2", // beige_background / discover_background / library_background
+    bgChip: "#EDEDED", // wattpad_light_grey
+    borderHairline: "#DED8CF", // list_divider / bottom_bar_stroke / list_item_border
+    borderCover: "#DED8CF", // placeholder_border
+    borderButton: "#CCCCCC", // grey_CCC
 
-    textPrimary: "#222222",
-    textSecondary: "#6F6F6F",
-    textTabInactive: "#757575",
-    textMuted: "#9B9B9B",
+    textPrimary: "#333333", // wattpad_dark_grey
+    textHeading: "#3D3A36", // greyish_brown
+    textBodySecondary: "#4E4B46", // activity_feed_story_description
+    textSecondary: "#827C78", // discover_module_header_subhead / story_meta_data_dark_grey
+    textSubTabInactive: "rgba(51, 51, 51, 0.51)", // secondary_tab_header_text_unselected (#82333333)
+    textTabInactive: "#A59C96", // tab_navigation_bar_icon
+    textMuted: "#A59C96", // activity_feed_event_timestamp
     textOnOrange: "#FFFFFF",
 
-    progressTrack: "rgba(0, 0, 0, 0.22)",
-    progressTrackLight: "#E0E0E0",
-    offlineBadgeBg: "#2E7D32",
+    progressTrack: "#DED8CF", // classic below-cover progress track
+    progressTrackLight: "#CCCCCC", // reading_progress_seek_bar_unfilled
+    offlineBadgeBg: "#2CA627", // green_darkened
+    commentBubbleBg: "#CCCCCC", // classic grey inline comment speech bubble
+    commentBubbleActive: "#F89B33", // comment_dialog_comment_clickable_text
 
-    readerLightBg: "#FFFFFF",
-    readerLightText: "#222222",
-    readerLightSecondary: "#6F6F6F",
-    readerLightNoteBg: "#F7F7F7",
+    readerLightBg: "#FFFFFF", // reader_theme_normal_background
+    readerLightText: "#000000", // reader_theme_normal_text
+    readerLightSecondary: "#666666", // reader_theme_normal_settings_font
+    readerLightNoteBg: "#F4F4F4", // reader_theme_normal_button
 
-    readerSepiaBg: "#F4ECD8",
-    readerSepiaText: "#3B2E1E",
-    readerSepiaSecondary: "#6E5A44",
-    readerSepiaNoteBg: "#EAE0C8",
+    readerSepiaBg: "#FBF0DA", // reader_theme_sepia_background
+    readerSepiaText: "#5A4637", // reader_theme_sepia_text
+    readerSepiaSecondary: "#8A7966", // reader_theme_sepia_settings_font
+    readerSepiaNoteBg: "#F8F5F0", // reader_theme_sepia_button
 
     readerNightBg: "#181818",
-    readerOledBg: "#000000",
-    readerNightText: "#CCCCCC",
-    readerNightSecondary: "#8C8C8C",
-    readerNightNoteBg: "#242424",
+    readerOledBg: "#000000", // reader_theme_inverted_background
+    readerNightText: "#999999", // reader_theme_inverted_text
+    readerNightSecondary: "#AAAAAA", // reader_theme_inverted_text_light
+    readerNightNoteBg: "#222222", // reader_theme_inverted_settings_button
   },
 
   radius: {
-    cover: 2,
+    cover: 1,
     chip: 3,
-    button: 4,
-    card: 4,
+    button: 3,
+    card: 2,
   },
 
   layout: {
     topBarHeight: 52,
     subTabBarHeight: 44,
-    subTabIndicatorHeight: 2.5,
-    bottomTabBarHeight: 52,
+    subTabIndicatorHeight: 3,
+    bottomTabBarHeight: 50,
     sectionBandHeight: 8,
     coverAspectRatio: 0.64, // Classic 256x400 (2:3) Wattpad cover
     progressBarHeight: 3,
@@ -66,14 +78,14 @@ export const TOKENS = {
   },
 
   typography: {
-    topBarTitle: { fontSize: 19, fontWeight: "600" as const },
+    topBarTitle: { fontSize: 19, fontWeight: "500" as const },
     subTabLabel: {
       fontSize: 12,
       fontWeight: "600" as const,
       letterSpacing: 0.6,
     },
     sectionHeader: { fontSize: 16, fontWeight: "700" as const },
-    cardTitle: { fontSize: 13, fontWeight: "500" as const, lineHeight: 17 },
+    cardTitle: { fontSize: 12, fontWeight: "500" as const, lineHeight: 16 },
     meta: { fontSize: 11, fontWeight: "400" as const, lineHeight: 15 },
     tabLabel: { fontSize: 10, fontWeight: "500" as const },
   },
@@ -99,7 +111,7 @@ export function getReaderPalette(
       text: TOKENS.colors.readerSepiaText,
       secondary: TOKENS.colors.readerSepiaSecondary,
       noteBg: TOKENS.colors.readerSepiaNoteBg,
-      border: "#D8CBAF",
+      border: "#D0CCBC",
     };
   }
   if (theme === "night") {
@@ -108,7 +120,7 @@ export function getReaderPalette(
       text: TOKENS.colors.readerNightText,
       secondary: TOKENS.colors.readerNightSecondary,
       noteBg: TOKENS.colors.readerNightNoteBg,
-      border: "#303030",
+      border: "#555555",
     };
   }
   return {
@@ -116,6 +128,6 @@ export function getReaderPalette(
     text: TOKENS.colors.readerLightText,
     secondary: TOKENS.colors.readerLightSecondary,
     noteBg: TOKENS.colors.readerLightNoteBg,
-    border: TOKENS.colors.borderHairline,
+    border: "#DDDDDD",
   };
 }

@@ -16,13 +16,13 @@ import {
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { Plus, Search as SearchIcon, Settings, X } from "lucide-react-native";
+import { Plus, X } from "lucide-react-native";
 import {
   stripHtmlToText,
   type SourceFilter,
   type UnifiedWork,
 } from "@wattpad2017/shared";
-import { relayClient } from "../../src/api/client";
+import { apiClient } from "../../src/api/client";
 import { AppHeader } from "../../src/components/AppHeader";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import {
@@ -30,6 +30,7 @@ import {
   type StoryCarouselItem,
 } from "../../src/components/StoryCarousel";
 import { TopSubTabBar } from "../../src/components/TopSubTabBar";
+import { NavSearchIcon } from "../../src/components/WattpadIcons";
 import {
   getLibraryWorks,
   type LibraryWorkRecord,
@@ -83,14 +84,10 @@ export default function HomeScreen() {
   const router = useRouter();
   const { width: windowWidth } = useWindowDimensions();
 
-  const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const relaySecret = useConfigStore((s) => s.relaySecret);
   const configVersion = useConfigStore((s) => s.configVersion);
   const pinnedFandoms = useConfigStore((s) => s.pinnedFandoms);
   const addPinnedFandom = useConfigStore((s) => s.addPinnedFandom);
   const removePinnedFandom = useConfigStore((s) => s.removePinnedFandom);
-
-  const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
 
   const [activeTab, setActiveTab] = useState<HomeSubTab>("recommended");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -123,17 +120,17 @@ export default function HomeScreen() {
 
   const discoverQuery = useQuery({
     queryKey: ["discover", sourceFilter, configVersion],
-    enabled: isRelayConfigured && activeTab === "recommended",
+    enabled: activeTab === "recommended",
     staleTime: 5 * 60 * 1000,
     retry: 1,
-    queryFn: ({ signal }) => relayClient.discover(sourceFilter, signal),
+    queryFn: ({ signal }) => apiClient.discover(sourceFilter, signal),
   });
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
       await loadContinueReading();
-      if (isRelayConfigured && activeTab === "recommended") {
+      if (activeTab === "recommended") {
         await discoverQuery.refetch();
       }
     } finally {
@@ -234,7 +231,7 @@ export default function HomeScreen() {
   return (
     <View style={styles.screen}>
       <AppHeader
-        title="Wattpad"
+        title="Home"
         showBrandMark
         variant="orange"
         rightSlot={
@@ -272,7 +269,7 @@ export default function HomeScreen() {
               accessibilityLabel="Search Wattpad and AO3"
               style={styles.searchBtn}
             >
-              <SearchIcon size={20} color="#FFFFFF" />
+              <NavSearchIcon size={19} color="#FFFFFF" />
             </Pressable>
           </View>
         }
@@ -335,44 +332,30 @@ export default function HomeScreen() {
 
           {/* Continue Reading (SQLite offline-first) */}
           <StoryCarousel
-            title="Continue Reading"
+            title="Continue reading"
+            subtitle="Stories you've recently read"
             items={continueItems}
             showProgress
+            variant="rich"
             actionLabel="LIBRARY"
             onActionPress={() => router.push("/(tabs)/library")}
             onPressItem={handleOpenContinueItem}
             onLongPressItem={(item) => handleOpenStory(item.work)}
           />
 
-          {/* Relay unconfigured / loading / error states */}
-          {!isRelayConfigured ? (
-            <View style={styles.noticeCard}>
-              <Text style={styles.noticeTitle}>Connect Your Private Relay</Text>
-              <Text style={styles.noticeBody}>
-                Add your self-hosted Relay URL and X-Relay-Secret in Settings to
-                browse Wattpad &amp; AO3 feeds. Your local Library works offline
-                anytime.
-              </Text>
-              <Pressable
-                style={styles.noticeBtn}
-                onPress={() => router.push("/settings")}
-              >
-                <Settings size={15} color="#FFFFFF" />
-                <Text style={styles.noticeBtnText}>OPEN RELAY SETTINGS</Text>
-              </Pressable>
-            </View>
-          ) : discoverQuery.isLoading && shelves.length === 0 ? (
+          {/* Loading / error states */}
+          {discoverQuery.isLoading && shelves.length === 0 ? (
             <View style={styles.loadingBox}>
               <ActivityIndicator color={TOKENS.colors.brandOrange} />
-              <Text style={styles.loadingText}>Loading stories via relay…</Text>
+              <Text style={styles.loadingText}>Loading stories…</Text>
             </View>
           ) : discoverQuery.isError && shelves.length === 0 ? (
             <View style={styles.noticeCard}>
-              <Text style={styles.noticeTitle}>Couldn’t Reach Relay</Text>
+              <Text style={styles.noticeTitle}>Couldn’t Load Stories</Text>
               <Text style={styles.noticeBody}>
                 {discoverQuery.error instanceof Error
                   ? discoverQuery.error.message
-                  : "Check your Relay URL, secret, or internet connection."}
+                  : "Check your internet connection and try again."}
               </Text>
               <View style={styles.errorActions}>
                 <Pressable
@@ -380,12 +363,6 @@ export default function HomeScreen() {
                   onPress={() => void discoverQuery.refetch()}
                 >
                   <Text style={styles.noticeBtnText}>RETRY</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.secondaryBtn}
-                  onPress={() => router.push("/settings")}
-                >
-                  <Text style={styles.secondaryBtnText}>SETTINGS</Text>
                 </Pressable>
               </View>
             </View>
@@ -402,6 +379,12 @@ export default function HomeScreen() {
             <StoryCarousel
               key={shelf.id}
               title={shelf.title}
+              subtitle={
+                shelf.source === "ao3"
+                  ? "Archive of Our Own"
+                  : "Wattpad Picks"
+              }
+              variant="rich"
               items={shelf.items.map((work) => ({ work }))}
               onPressItem={(item) => handleOpenStory(item.work)}
               showDividerBand={idx < shelves.length - 1}
@@ -514,7 +497,7 @@ function FeaturedBannerSlide({
   const height = Math.round(width * (9 / 16));
   const mediaRequest =
     work.coverUrl && !bannerImgError
-      ? relayClient.getMediaRequest(work.coverUrl)
+      ? apiClient.getMediaRequest(work.coverUrl)
       : null;
   const ao3Palette = getAo3CoverPalette(work.tags.fandoms, work.title);
   const hook = stripHtmlToText(work.summary);
@@ -569,7 +552,7 @@ function FeaturedBannerSlide({
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   headerRight: {
     flexDirection: "row",
@@ -596,14 +579,14 @@ const styles = StyleSheet.create({
     color: "rgba(255,255,255,0.88)",
   },
   headerChipTextActive: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangePressed,
   },
   searchBtn: {
     padding: 4,
   },
   scroll: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   scrollContent: {
     paddingBottom: 24,
@@ -636,7 +619,7 @@ const styles = StyleSheet.create({
   bannerKicker: {
     fontSize: 10,
     fontWeight: "700",
-    color: "#FFD2BE",
+    color: "#FFE0B2",
     letterSpacing: 0.7,
   },
   bannerTitle: {
@@ -669,12 +652,12 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.borderHairline,
   },
   dotActive: {
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
     width: 14,
   },
   band: {
     height: 8,
-    backgroundColor: TOKENS.colors.bgSectionBand,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   bandFull: {
     height: 8,
@@ -688,7 +671,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
     borderRadius: TOKENS.radius.card,
-    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    backgroundColor: TOKENS.colors.bgPrimary,
     gap: 8,
   },
   noticeTitle: {
@@ -749,15 +732,15 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.textSecondary,
   },
   warningStrip: {
-    backgroundColor: "#FFF6F2",
+    backgroundColor: "#FFF7E8",
     borderBottomWidth: 1,
-    borderBottomColor: "#FAD6C6",
+    borderBottomColor: "#F2E4CC",
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
   warningText: {
     fontSize: 12,
-    color: "#9A3408",
+    color: "#8A4E00",
   },
   browseContent: {
     padding: 14,
@@ -827,7 +810,7 @@ const styles = StyleSheet.create({
     borderLeftWidth: 3,
     borderLeftColor: TOKENS.colors.ao3Crimson,
     borderRadius: TOKENS.radius.card,
-    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    backgroundColor: TOKENS.colors.bgPrimary,
     flexDirection: "row",
     alignItems: "center",
     paddingLeft: 10,
@@ -861,7 +844,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     fontSize: 13,
     color: TOKENS.colors.textPrimary,
-    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    backgroundColor: TOKENS.colors.bgPrimary,
   },
   addFandomBtn: {
     height: 38,

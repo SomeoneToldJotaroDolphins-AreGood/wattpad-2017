@@ -1,16 +1,18 @@
+import { parseRetryAfterHeaderSeconds, UpstreamError } from "./errors";
+
 export type FetchLike = (
   input: string | URL,
   init?: RequestInit,
 ) => Promise<Response>;
 
-export type SleepFn = (ms: number) => Promise<void>;
+export type SleepFn = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 export interface RateLimiterOptions {
   /** Minimum spacing in ms between consecutive queued requests. */
   minDelayMs?: number;
   /** Initial exponential backoff delay on 429/503 responses. */
   baseBackoffMs?: number;
-  /** Upper bound for any single backoff delay (keeps serverless calls within timeout). */
+  /** Upper bound for any single backoff delay. */
   maxBackoffMs?: number;
   /** Maximum retry attempts after an initial 429/503 response. */
   maxRetries?: number;
@@ -19,34 +21,41 @@ export interface RateLimiterOptions {
   nowFn?: () => number;
 }
 
-export class UpstreamRateLimitError extends Error {
-  readonly status: number;
-  readonly retryAfterSec?: number;
-
-  constructor(message: string, status: number, retryAfterSec?: number) {
-    super(message);
-    this.name = 'UpstreamRateLimitError';
-    this.status = status;
-    this.retryAfterSec = retryAfterSec;
-  }
+function createAbortError(): Error {
+  const err = new Error("Request aborted");
+  err.name = "AbortError";
+  return err;
 }
 
-const defaultSleep: SleepFn = (ms) =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
+const defaultSleep: SleepFn = (ms, signal) => {
+  if (ms <= 0) {
+    return signal?.aborted
+      ? Promise.reject(createAbortError())
+      : Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
+};
 
-function parseRetryAfterMs(headerValue: string | null, nowMs: number): number | null {
-  if (!headerValue) return null;
-  const trimmed = headerValue.trim();
-  if (/^\d+$/.test(trimmed)) {
-    return Number.parseInt(trimmed, 10) * 1000;
-  }
-  const parsedDate = Date.parse(trimmed);
-  if (Number.isFinite(parsedDate)) {
-    return Math.max(0, parsedDate - nowMs);
-  }
-  return null;
+function parseRetryAfterMs(
+  headerValue: string | null,
+  nowMs: number,
+): number | null {
+  const seconds = parseRetryAfterHeaderSeconds(headerValue, nowMs);
+  return seconds !== undefined ? seconds * 1000 : null;
 }
 
 /**
@@ -75,11 +84,17 @@ export class PoliteRateLimiter {
     this.nowFn = options.nowFn ?? Date.now;
   }
 
-  enqueue<T>(task: () => Promise<T>): Promise<T> {
+  enqueue<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const run = this.tail.then(async () => {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const elapsed = this.nowFn() - this.lastRequestAt;
       if (this.lastRequestAt > 0 && elapsed < this.minDelayMs) {
-        await this.sleepFn(this.minDelayMs - elapsed);
+        await this.sleepFn(this.minDelayMs - elapsed, signal);
+      }
+      if (signal?.aborted) {
+        throw createAbortError();
       }
       this.lastRequestAt = this.nowFn();
       return task();
@@ -95,23 +110,27 @@ export class PoliteRateLimiter {
   }
 
   fetchWithBackoff(url: string, init?: RequestInit): Promise<Response> {
+    const signal = init?.signal ?? undefined;
     return this.enqueue(async () => {
       let attempt = 0;
 
       while (true) {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         const response = await this.fetchFn(url, init);
         if (response.status !== 429 && response.status !== 503) {
           return response;
         }
 
         const retryAfterMs = parseRetryAfterMs(
-          response.headers.get('retry-after'),
+          response.headers.get("retry-after"),
           this.nowFn(),
         );
 
-        // Drain body so sockets can be reused cleanly.
+        // Drain body cleanly without relying on Response.arrayBuffer() in React Native.
         try {
-          await response.arrayBuffer();
+          await response.text();
         } catch {
           // Ignore body drain errors on rate-limited responses.
         }
@@ -119,7 +138,7 @@ export class PoliteRateLimiter {
         if (attempt >= this.maxRetries) {
           const retryAfterSec =
             retryAfterMs !== null ? Math.ceil(retryAfterMs / 1000) : undefined;
-          throw new UpstreamRateLimitError(
+          throw new UpstreamError(
             `Upstream rate-limited (${response.status}) after ${attempt + 1} attempts`,
             response.status,
             retryAfterSec,
@@ -132,9 +151,9 @@ export class PoliteRateLimiter {
           retryAfterMs !== null ? Math.max(retryAfterMs, expDelay) : expDelay,
         );
         attempt++;
-        await this.sleepFn(waitMs);
+        await this.sleepFn(waitMs, signal);
         this.lastRequestAt = this.nowFn();
       }
-    });
+    }, signal);
   }
 }

@@ -26,7 +26,7 @@ import {
   Trash2,
 } from "lucide-react-native";
 import type { SourceFilter, UnifiedWork } from "@wattpad2017/shared";
-import { relayClient } from "../../src/api/client";
+import { apiClient } from "../../src/api/client";
 import { AppHeader } from "../../src/components/AppHeader";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import { ReadingListModal } from "../../src/components/ReadingListModal";
@@ -137,9 +137,6 @@ export default function LibraryScreen() {
   const sort = useConfigStore((s) => s.librarySort);
   const setSort = useConfigStore((s) => s.setLibrarySort);
   const setUnreadUpdatesCount = useConfigStore((s) => s.setUnreadUpdatesCount);
-  const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const relaySecret = useConfigStore((s) => s.relaySecret);
-  const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
 
   const [activeTab, setActiveTab] = useState<LibrarySubTab>("current");
   const [showFilterBar, setShowFilterBar] = useState(false);
@@ -287,13 +284,6 @@ export default function LibraryScreen() {
 
   const handleDownloadOffline = async (record: LibraryWorkRecord) => {
     setMenuTarget(null);
-    if (!isRelayConfigured) {
-      Alert.alert(
-        "Relay Not Configured",
-        "Configure your Relay Base URL and secret in Settings before downloading chapters.",
-      );
-      return;
-    }
 
     downloadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -302,7 +292,7 @@ export default function LibraryScreen() {
     let workToDownload = record.work;
     if (workToDownload.chapters.length === 0) {
       try {
-        workToDownload = await relayClient.getWork(
+        workToDownload = await apiClient.getWork(
           record.work.source,
           record.work.sourceId,
           controller.signal,
@@ -311,7 +301,7 @@ export default function LibraryScreen() {
         if (!controller.signal.aborted) {
           Alert.alert(
             "Download Failed",
-            "Could not fetch chapter list from your relay.",
+            "Could not fetch chapter list.",
           );
         }
         if (downloadAbortRef.current === controller) {
@@ -532,6 +522,7 @@ export default function LibraryScreen() {
     <View style={styles.screen}>
       <AppHeader
         title="Library"
+        showBrandMark
         variant="orange"
         rightSlot={
           <>
@@ -983,7 +974,7 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgChip,
   },
   sourceChipActive: {
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
   sourceChipText: {
     fontSize: 11,
@@ -1023,7 +1014,7 @@ const styles = StyleSheet.create({
   },
   listCanvas: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   gridContent: {
     padding: TOKENS.layout.libraryGridPadding,
@@ -1093,7 +1084,7 @@ const styles = StyleSheet.create({
   },
   listProgressFill: {
     height: "100%",
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
   overflowButton: {
     width: 32,
@@ -1220,9 +1211,9 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.ao3Crimson,
   },
   dlBanner: {
-    backgroundColor: "#FFF6F2",
+    backgroundColor: "#FFF7E8",
     borderBottomWidth: 1,
-    borderBottomColor: "#FAD6C6",
+    borderBottomColor: "#F2E4CC",
     paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 5,

@@ -1,0 +1,631 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { Ao3Adapter } from "../api/ao3";
+import { UpstreamError } from "../api/errors";
+import { PoliteRateLimiter, type FetchLike } from "../api/rateLimiter";
+import { WattpadAdapter } from "../api/wattpad";
+
+const AO3_WORK_HTML = `
+<!DOCTYPE html>
+<html>
+<body>
+  <div id="workskin">
+    <div class="wrapper">
+      <dl class="work meta group">
+        <dd class="rating tags"><a class="tag">Teen And Up Audiences</a></dd>
+        <dd class="warning tags"><a class="tag">No Archive Warnings Apply</a></dd>
+        <dd class="fandom tags"><a class="tag">Sherlock (TV)</a></dd>
+        <dd class="relationship tags"><a class="tag">Sherlock Holmes/John Watson</a></dd>
+        <dd class="character tags"><a class="tag">Sherlock Holmes</a><a class="tag">John Watson</a></dd>
+        <dd class="freeform tags"><a class="tag">Slow Burn</a><a class="tag">Case Fic</a></dd>
+        <dd class="language">English</dd>
+        <dl class="stats">
+          <dt class="published">Published:</dt><dd class="published">2025-01-10</dd>
+          <dt class="status">Updated:</dt><dd class="status">2025-06-15</dd>
+          <dt class="words">Words:</dt><dd class="words">45,200</dd>
+          <dt class="chapters">Chapters:</dt><dd class="chapters">5/12</dd>
+          <dt class="kudos">Kudos:</dt><dd class="kudos">1,420</dd>
+          <dt class="hits">Hits:</dt><dd class="hits">28,900</dd>
+        </dl>
+      </dl>
+    </div>
+    <select id="selected_id">
+      <option value="111" selected="selected">1. Fog on Baker Street</option>
+      <option value="222">2. The Clockmaker</option>
+    </select>
+    <div class="preface group">
+      <h2 class="title heading">A Study in Amber</h2>
+      <h3 class="byline heading"><a rel="author" href="/users/detective_ink/pseuds/detective_ink">detective_ink</a></h3>
+      <div class="summary module">
+        <blockquote class="userstuff"><p>A locked room in November.</p></blockquote>
+      </div>
+      <div class="notes module">
+        <h3 class="heading">Notes:</h3>
+        <blockquote class="userstuff"><p>Thanks for reading!</p></blockquote>
+      </div>
+    </div>
+    <div id="chapters">
+      <div class="chapter" id="chapter-1">
+        <div class="chapter preface group">
+          <h3 class="title">Chapter 1: Fog on Baker Street</h3>
+          <div class="notes module">
+            <blockquote class="userstuff"><p>Chapter 1 author start note.</p></blockquote>
+          </div>
+        </div>
+        <div class="userstuff module" role="article">
+          <h3 class="landmark heading" id="work">Chapter Text</h3>
+          <p>The fog rolled in off the Thames.</p>
+          <p>He struck a match and squinted at the <em>brass</em> lock.</p>
+        </div>
+        <div class="chapter preface group">
+          <div class="end notes module">
+            <blockquote class="userstuff"><p>See you next chapter!</p></blockquote>
+          </div>
+        </div>
+      </div>
+    </div>
+    <ul class="actions">
+      <li class="chapter next"><a href="/works/555/chapters/222#workskin">Next Chapter</a></li>
+    </ul>
+  </div>
+</body>
+</html>
+`;
+
+const AO3_SEARCH_HTML = `
+<html>
+<body>
+  <ol class="work index group">
+    <li class="work blurb group" id="work_777">
+      <div class="header module">
+        <h4 class="heading">
+          <a href="/works/777">Starlight Harbor</a>
+          by <a rel="author" href="/users/star_writer/pseuds/star_writer">star_writer</a>
+        </h4>
+        <h5 class="fandoms heading"><a class="tag">Original Work</a></h5>
+        <ul class="required-tags">
+          <li><span class="rating-general-audience rating" title="General Audiences">G</span></li>
+          <li><span class="complete-yes iswip" title="Complete Work">Complete</span></li>
+        </ul>
+        <p class="datetime">12 Nov 2025</p>
+      </div>
+      <ul class="tags commas">
+        <li class="freeforms"><a class="tag">Found Family</a></li>
+      </ul>
+      <blockquote class="userstuff summary"><p>Ships passing at dusk.</p></blockquote>
+      <dl class="stats">
+        <dd class="language">English</dd>
+        <dd class="words">12,345</dd>
+        <dd class="chapters">4/4</dd>
+        <dd class="kudos">890</dd>
+        <dd class="hits">9,400</dd>
+      </dl>
+    </li>
+  </ol>
+  <ol class="pagination actions">
+    <li class="next"><a href="/works/search?page=2">Next</a></li>
+  </ol>
+</body>
+</html>
+`;
+
+describe("PoliteRateLimiter (AO3 serialization & 429/503 backoff)", () => {
+  it("serializes concurrent tasks and backs off exponentially on 429/503", async () => {
+    const sleepCalls: number[] = [];
+    let active = 0;
+    let maxConcurrent = 0;
+    let attempts = 0;
+
+    const mockFetch: FetchLike = async () => {
+      active++;
+      maxConcurrent = Math.max(maxConcurrent, active);
+      attempts++;
+      await Promise.resolve();
+      active--;
+
+      if (attempts === 1) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+      if (attempts === 2) {
+        return new Response("Service Unavailable", {
+          status: 503,
+          headers: { "Retry-After": "4" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    };
+
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 50,
+      baseBackoffMs: 1000,
+      maxBackoffMs: 10000,
+      maxRetries: 3,
+      fetchFn: mockFetch,
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      nowFn: () => 1000,
+    });
+
+    const [res1, res2] = await Promise.all([
+      limiter.fetchWithBackoff("https://archiveofourown.org/works/1"),
+      limiter.fetchWithBackoff("https://archiveofourown.org/works/2"),
+    ]);
+
+    assert.equal(maxConcurrent, 1);
+    assert.equal(res1.status, 200);
+    assert.equal(res2.status, 200);
+    assert.ok(sleepCalls.includes(1000));
+    assert.ok(sleepCalls.includes(4000));
+  });
+
+  it("throws UpstreamError with retryAfterSeconds when retries are exhausted", async () => {
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      baseBackoffMs: 10,
+      maxRetries: 2,
+      fetchFn: async () =>
+        new Response("Rate limited", {
+          status: 429,
+          headers: { "Retry-After": "30" },
+        }),
+      sleepFn: async () => undefined,
+    });
+
+    await assert.rejects(
+      () => limiter.fetchWithBackoff("https://archiveofourown.org/works/1"),
+      (err: unknown) =>
+        err instanceof UpstreamError &&
+        err.status === 429 &&
+        err.retryAfterSeconds === 30,
+    );
+  });
+
+  it("cancels queued tasks cleanly when AbortSignal aborts", async () => {
+    const controller = new AbortController();
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 50,
+      fetchFn: async () => new Response("ok", { status: 200 }),
+      sleepFn: async (ms, signal) => {
+        if (signal?.aborted) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        await Promise.resolve();
+        void ms;
+      },
+    });
+
+    controller.abort();
+    await assert.rejects(
+      () =>
+        limiter.fetchWithBackoff("https://archiveofourown.org/works/1", {
+          signal: controller.signal,
+        }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+  });
+});
+
+describe("WattpadAdapter", () => {
+  it("normalizes story metadata with direct cover/avatar URLs and flags paid parts", async () => {
+    const mockFetch: FetchLike = async () =>
+      new Response(
+        JSON.stringify({
+          id: "123456",
+          title: "The Glass Clock",
+          description: "<p>A clockwork <i>mystery</i>.</p>",
+          cover: "https://img.wattpad.com/cover/123456-256-k1.jpg",
+          completed: true,
+          readCount: 42100,
+          voteCount: 3150,
+          language: { name: "English" },
+          mature: false,
+          tags: ["mystery", "steampunk"],
+          modifyDate: "2025-11-01T10:00:00Z",
+          user: {
+            name: "Jane Writer",
+            username: "janewriter",
+            avatar: "https://a.wattpad.com/useravatar/janewriter.128.jpg",
+          },
+          parts: [
+            {
+              id: "9001",
+              title: "Chapter 1: Gears",
+              wordCount: 1850,
+              commentCount: 22,
+            },
+            { id: "9002", title: "Bonus Epilogue", wordCount: 900, isPaywalled: true },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const work = await adapter.getWork("123456");
+
+    assert.equal(work.id, "wp:123456");
+    assert.equal(work.source, "wattpad");
+    assert.equal(work.status, "completed");
+    assert.equal(work.summary, "A clockwork mystery.");
+    assert.equal(
+      work.coverUrl,
+      "https://img.wattpad.com/cover/123456-256-k1.jpg",
+    );
+    assert.equal(
+      work.author.avatarUrl,
+      "https://a.wattpad.com/useravatar/janewriter.128.jpg",
+    );
+    assert.equal(work.chapters.length, 2);
+    assert.equal(work.chapters[0]?.isLocked, undefined);
+    assert.equal(work.chapters[1]?.isLocked, true);
+    assert.deepEqual(work.stats, {
+      reads: 42100,
+      votes: 3150,
+      parts: 2,
+      wordCount: 2750,
+    });
+  });
+
+  it("paginates apiv2 storytext until empty, preserves direct inline images, and flags locked chapters", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes("/api/v3/stories/123")) {
+        return new Response(
+          JSON.stringify({
+            id: "123",
+            title: "Clockwork",
+            parts: [
+              { id: "p1", title: "Part One" },
+              { id: "p2", title: "Paid Part", isPaywalled: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.includes("id=p1&page=0")) {
+        return new Response(
+          '<p data-p-id="a1">First page line.</p><p data-p-id="a2"><img src="https://img.wattpad.com/story_parts/map.jpg" /></p>',
+          { status: 200 },
+        );
+      }
+      if (url.includes("id=p1&page=1")) {
+        return new Response('<p data-p-id="a3">Second page line.</p>', {
+          status: 200,
+        });
+      }
+      if (url.includes("id=p1&page=2")) {
+        return new Response("", { status: 200 });
+      }
+
+      return new Response("", { status: 404 });
+    };
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const chapter = await adapter.getChapter("123", "p1");
+
+    assert.equal(chapter.title, "Part One");
+    assert.equal(chapter.nextChapterId, "p2");
+    assert.equal(chapter.paragraphs.length, 3);
+    assert.deepEqual(chapter.paragraphs[0], {
+      index: 0,
+      paragraphId: "a1",
+      html: "First page line.",
+    });
+    assert.equal(
+      chapter.paragraphs[1]?.html,
+      '<img src="https://img.wattpad.com/story_parts/map.jpg" />',
+    );
+    assert.equal(chapter.paragraphs[2]?.html, "Second page line.");
+    assert.equal(
+      requestedUrls.some((u) => u.includes("page=2")),
+      true,
+    );
+
+    const locked = await adapter.getChapter("123", "p2");
+    assert.equal(locked.isLocked, true);
+    assert.deepEqual(locked.paragraphs, []);
+    assert.equal(locked.prevChapterId, "p1");
+  });
+
+  it("strips sponsored/promoted stories from search results", async () => {
+    const mockFetch: FetchLike = async () =>
+      new Response(
+        JSON.stringify({
+          stories: [
+            {
+              id: "1",
+              title: "Real Story",
+              completed: false,
+              tags: ["fantasy"],
+              user: { name: "A" },
+            },
+            {
+              id: "2",
+              title: "Buy Coins",
+              sponsored: true,
+              tags: ["promo"],
+              user: { name: "Ad" },
+            },
+            {
+              id: "3",
+              title: "[Sponsored] Deal",
+              promoted: true,
+              user: { name: "Brand" },
+            },
+          ],
+          nextUrl: "https://api.wattpad.com/v4/stories?offset=20",
+          total: 3,
+        }),
+        { status: 200 },
+      );
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const result = await adapter.search({ source: "wattpad", q: "fantasy" });
+
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0]?.id, "wp:1");
+    assert.equal(result.hasMore, true);
+  });
+
+  it("degrades gracefully when comments endpoint fails", async () => {
+    const mockFetch: FetchLike = async () =>
+      new Response("Forbidden", { status: 403 });
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const comments = await adapter.getComments("123", "p1", "a1");
+    assert.deepEqual(comments, []);
+  });
+
+  it("leaves prev/next undefined for unmatched chapterId and supports 1-indexed storytext pagination", async () => {
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.includes("/api/v3/stories/123")) {
+        return new Response(
+          JSON.stringify({
+            id: "123",
+            title: "Clockwork",
+            parts: [
+              { id: "p1", title: "Part One" },
+              { id: "p2", title: "Part Two" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("id=p999")) {
+        if (url.includes("page=0") || url.includes("page=1")) {
+          return new Response("<p>Page one.</p>", { status: 200 });
+        }
+        if (url.includes("page=2")) {
+          return new Response("<p>Page two.</p>", { status: 200 });
+        }
+        return new Response("", { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    };
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const chapter = await adapter.getChapter("123", "p999");
+
+    assert.equal(chapter.index, 0);
+    assert.equal(chapter.prevChapterId, undefined);
+    assert.equal(chapter.nextChapterId, undefined);
+    assert.deepEqual(
+      chapter.paragraphs.map((p) => p.html),
+      ["Page one.", "Page two."],
+    );
+  });
+});
+
+describe("Ao3Adapter (cheerio/slim)", () => {
+  it("parses work metadata, chapter notes, prose, nav links, and forwards optional cookie", async () => {
+    let seenCookie: string | null = null;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        seenCookie = headers.get("cookie");
+        return new Response(AO3_WORK_HTML, { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const work = await adapter.getWork("555", "_otwarchive_session=secret123");
+
+    assert.equal(seenCookie, "_otwarchive_session=secret123");
+    assert.equal(work.id, "ao3:555");
+    assert.equal(work.coverUrl, null);
+    assert.equal(work.title, "A Study in Amber");
+    assert.deepEqual(work.author, {
+      name: "detective_ink",
+      id: "detective_ink",
+    });
+    assert.equal(work.status, "ongoing");
+    assert.deepEqual(work.stats, {
+      reads: 28900,
+      votes: 1420,
+      parts: 5,
+      expectedParts: 12,
+      wordCount: 45200,
+    });
+    assert.deepEqual(work.tags.fandoms, ["Sherlock (TV)"]);
+    assert.deepEqual(work.tags.freeform, ["Slow Burn", "Case Fic"]);
+    assert.equal(work.chapters.length, 2);
+
+    const chapter = await adapter.getChapter("555", "111");
+    assert.equal(chapter.title, "Chapter 1: Fog on Baker Street");
+    assert.ok(chapter.startNotes?.includes("Thanks for reading!"));
+    assert.ok(chapter.startNotes?.includes("Chapter 1 author start note."));
+    assert.ok(chapter.endNotes?.includes("See you next chapter!"));
+    assert.equal(chapter.paragraphs.length, 2);
+    assert.equal(
+      chapter.paragraphs[0]?.html,
+      "The fog rolled in off the Thames.",
+    );
+    assert.equal(
+      chapter.paragraphs[1]?.html,
+      "He struck a match and squinted at the <em>brass</em> lock.",
+    );
+    assert.equal(chapter.nextChapterId, "222");
+  });
+
+  it("parses search blurbs and constructs AO3 filter URLs", async () => {
+    let requestedUrl = "";
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (url) => {
+        requestedUrl = String(url);
+        return new Response(AO3_SEARCH_HTML, { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const result = await adapter.search({
+      source: "ao3",
+      q: "harbor",
+      sort: "votes",
+      ao3: {
+        fandom: "Original Work",
+        includeTags: ["Found Family"],
+        excludeTags: ["Major Character Death"],
+        rating: "general",
+        warnings: ["no_warnings", "major_character_death"],
+        completedOnly: true,
+      },
+    });
+
+    assert.ok(requestedUrl.includes("work_search%5Bquery%5D=harbor"));
+    assert.ok(requestedUrl.includes("work_search%5Bcomplete%5D=T"));
+    assert.ok(requestedUrl.includes("work_search%5Brating_ids%5D=10"));
+    assert.ok(
+      requestedUrl.includes("work_search%5Barchive_warning_ids%5D%5B%5D=16"),
+    );
+    assert.ok(
+      requestedUrl.includes("work_search%5Barchive_warning_ids%5D%5B%5D=18"),
+    );
+    assert.ok(requestedUrl.includes("work_search%5Bsort_column%5D=kudos_count"));
+    assert.equal(result.hasMore, true);
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0]?.id, "ao3:777");
+    assert.equal(result.items[0]?.status, "completed");
+    assert.equal(result.items[0]?.coverUrl, null);
+  });
+
+  it("handles locked AO3 works and missing/default comment avatars gracefully", async () => {
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (url) => {
+        if (String(url).includes("show_comments=true")) {
+          return new Response(
+            `<html><body><ol class="thread">
+              <li class="comment" id="comment_42">
+                <h4 class="heading byline"><a href="/users/reader1">reader1</a></h4>
+                <div class="icon"><img src="/images/skins/iconsets/default/icon_user.png" /></div>
+                <blockquote class="userstuff"><p>Loved this chapter!</p></blockquote>
+                <span class="posted datetime">2025-11-20</span>
+              </li>
+            </ol></body></html>`,
+            { status: 200 },
+          );
+        }
+        return new Response(
+          `<html><body>
+            <div class="flash error">This work is only available to registered users of the Archive.</div>
+            <form id="new_user_session"></form>
+          </body></html>`,
+          { status: 200 },
+        );
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const lockedWork = await adapter.getWork("999");
+    assert.equal(lockedWork.isLocked, true);
+    assert.deepEqual(lockedWork.chapters, []);
+
+    const comments = await adapter.getComments("555", "111");
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0]?.author.avatarUrl, undefined);
+    assert.equal(comments[0]?.body, "Loved this chapter!");
+  });
+
+  it("escapes AO3 tag punctuation in tag browse URLs and uses other_tag_names for sorted tag search", async () => {
+    const urls: string[] = [];
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (url) => {
+        urls.push(String(url));
+        return new Response(AO3_SEARCH_HTML, { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    await adapter.search({ source: "ao3", tag: "Dr. Watson/Sherlock & Co." });
+    await adapter.search({
+      source: "ao3",
+      tag: "Sherlock/John",
+      sort: "votes",
+    });
+
+    assert.ok(
+      urls[0]?.includes(
+        "/tags/Dr*d*%20Watson*s*Sherlock%20*a*%20Co*d*/works?page=1",
+      ),
+    );
+    assert.ok(
+      urls[1]?.includes("work_search%5Bother_tag_names%5D=Sherlock%2FJohn"),
+    );
+    assert.ok(urls[1]?.includes("work_search%5Bsort_column%5D=kudos_count"));
+  });
+
+  it("ignores empty option values in select#selected_id, avoids premature work endnotes, and joins multi-authors", async () => {
+    const html = `
+      <div id="workskin">
+        <select id="selected_id">
+          <option value="">Choose Chapter</option>
+          <option value="111" selected="selected">1. Start</option>
+          <option value="222">2. Middle</option>
+        </select>
+        <div class="preface group">
+          <h2 class="title heading">Collab Work</h2>
+          <h3 class="byline heading">
+            <a rel="author" href="/users/alice">alice</a>,
+            <a rel="author" href="/users/bob">bob</a>
+          </h3>
+        </div>
+        <div id="chapters">
+          <div class="chapter">
+            <div class="userstuff"><p>Opening prose.</p></div>
+            <div class="end notes module"><blockquote class="userstuff"><p>Ch1 end note.</p></blockquote></div>
+          </div>
+        </div>
+        <div class="afterword">
+          <div class="end notes module"><blockquote class="userstuff"><p>Work finale note.</p></blockquote></div>
+        </div>
+      </div>
+    `;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async () => new Response(html, { status: 200 }),
+      sleepFn: async () => undefined,
+    });
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const work = await adapter.getWork("888");
+    assert.deepEqual(work.author, { name: "alice, bob", id: "alice" });
+
+    const chapter = await adapter.getChapter("888", "111");
+    assert.equal(chapter.index, 0);
+    assert.equal(chapter.nextChapterId, "222");
+    assert.ok(chapter.endNotes?.includes("Ch1 end note."));
+    assert.ok(!chapter.endNotes?.includes("Work finale note."));
+  });
+});

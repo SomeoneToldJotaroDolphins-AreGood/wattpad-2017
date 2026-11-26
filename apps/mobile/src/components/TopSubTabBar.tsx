@@ -74,10 +74,10 @@ const styles = StyleSheet.create({
     ...TOKENS.typography.subTabLabel,
   },
   labelActive: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.textPrimary,
   },
   labelInactive: {
-    color: TOKENS.colors.textTabInactive,
+    color: TOKENS.colors.textSubTabInactive,
   },
   indicator: {
     position: "absolute",
@@ -87,7 +87,7 @@ const styles = StyleSheet.create({
     height: TOKENS.layout.subTabIndicatorHeight,
   },
   indicatorActive: {
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
   indicatorInactive: {
     backgroundColor: "transparent",

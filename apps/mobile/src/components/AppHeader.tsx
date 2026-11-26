@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ArrowLeft } from "lucide-react-native";
 import { TOKENS } from "../theme/tokens";
+import { WattpadLogoMark } from "./WattpadIcons";
 
 export interface AppHeaderProps {
   title: string;
@@ -39,8 +40,8 @@ export function AppHeader({
           backgroundColor: isOrange
             ? TOKENS.colors.brandOrange
             : TOKENS.colors.bgPrimary,
-          borderBottomWidth: isOrange ? 0 : StyleSheet.hairlineWidth,
-          borderBottomColor: TOKENS.colors.borderHairline,
+          borderBottomWidth: isOrange ? 0 : 2.5,
+          borderBottomColor: TOKENS.colors.brandOrange,
         },
       ]}
     >
@@ -59,29 +60,7 @@ export function AppHeader({
           ) : null}
 
           {showBrandMark ? (
-            <View
-              style={[
-                styles.brandMark,
-                {
-                  borderColor: isOrange
-                    ? TOKENS.colors.textOnOrange
-                    : TOKENS.colors.brandOrange,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.brandMarkText,
-                  {
-                    color: isOrange
-                      ? TOKENS.colors.textOnOrange
-                      : TOKENS.colors.brandOrange,
-                  },
-                ]}
-              >
-                W
-              </Text>
-            </View>
+            <WattpadLogoMark size={28} color={fgColor} />
           ) : null}
 
           {leftSlot}
@@ -128,19 +107,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: TOKENS.radius.button,
-  },
-  brandMark: {
-    width: 24,
-    height: 24,
-    borderRadius: 3,
-    borderWidth: 1.75,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  brandMarkText: {
-    fontSize: 13,
-    fontWeight: "800",
-    letterSpacing: -0.5,
   },
   title: {
     ...TOKENS.typography.topBarTitle,

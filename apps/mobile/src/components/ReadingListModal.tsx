@@ -305,8 +305,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   boxChecked: {
-    backgroundColor: TOKENS.colors.brandOrange,
-    borderColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
+    borderColor: TOKENS.colors.completedTeal,
   },
   rowText: {
     flex: 1,

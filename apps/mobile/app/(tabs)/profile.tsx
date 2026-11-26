@@ -6,11 +6,16 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Settings } from "lucide-react-native";
 import { AppHeader } from "../../src/components/AppHeader";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
+import {
+  TopSubTabBar,
+  type SubTabItem,
+} from "../../src/components/TopSubTabBar";
 import {
   countChaptersRead,
   countDownloadedChapters,
@@ -23,9 +28,18 @@ import { useConfigStore } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
 import { computeReadingProgress } from "../../src/utils/format";
 
+type ProfileSubTab = "lists" | "recent";
+
+const PROFILE_TABS: readonly SubTabItem<ProfileSubTab>[] = [
+  { key: "lists", label: "Reading Lists" },
+  { key: "recent", label: "Recently Read" },
+];
+
 export default function ProfileScreen() {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
   const displayName = useConfigStore((s) => s.displayName);
+  const [activeTab, setActiveTab] = useState<ProfileSubTab>("lists");
   const [stats, setStats] = useState({ works: 0, chaptersRead: 0, offline: 0 });
   const [lists, setLists] = useState<ReadingListRecord[]>([]);
   const [recent, setRecent] = useState<LibraryWorkRecord[]>([]);
@@ -45,7 +59,7 @@ export default function ProfileScreen() {
           if (cancelled) return;
           setStats({ works: records.length, chaptersRead, offline });
           setLists(readingLists);
-          setRecent(records.slice(0, 6));
+          setRecent(records.slice(0, 9));
         } catch {
           // Profile stats are cosmetic; keep last known values.
         } finally {
@@ -65,10 +79,13 @@ export default function ProfileScreen() {
     .slice(0, 2)
     .toUpperCase();
 
+  const cardWidth = Math.floor((windowWidth - 48) / 3);
+
   return (
     <View style={styles.screen}>
       <AppHeader
         title="Profile"
+        showBrandMark
         variant="orange"
         rightSlot={
           <Pressable
@@ -81,67 +98,80 @@ export default function ProfileScreen() {
           </Pressable>
         }
       />
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.identityRow}>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+      >
+        {/* Classic 2017 full-width dark warm banner with centered avatar + 3-col stats */}
+        <View style={styles.banner}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>{initials || "R"}</Text>
           </View>
-          <View style={styles.identityBody}>
-            <Text style={styles.displayName}>{displayName}</Text>
-            <Text style={styles.identitySubtext}>Personal offline reader</Text>
+          <Text style={styles.displayName}>{displayName}</Text>
+          <Text style={styles.identitySubtext}>Personal offline reader</Text>
+
+          <View style={styles.statsRow}>
+            <View style={styles.statCell}>
+              <Text style={styles.statValue}>{stats.works}</Text>
+              <Text style={styles.statLabel}>Works</Text>
+            </View>
+            <View style={styles.statCell}>
+              <Text style={styles.statValue}>{stats.chaptersRead}</Text>
+              <Text style={styles.statLabel}>Chapters Read</Text>
+            </View>
+            <View style={styles.statCell}>
+              <Text style={styles.statValue}>{stats.offline}</Text>
+              <Text style={styles.statLabel}>Offline</Text>
+            </View>
           </View>
         </View>
 
-        <View style={styles.statsBar}>
-          <View style={styles.statCell}>
-            <Text style={styles.statValue}>{stats.works}</Text>
-            <Text style={styles.statLabel}>Works in Library</Text>
-          </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statCell}>
-            <Text style={styles.statValue}>{stats.chaptersRead}</Text>
-            <Text style={styles.statLabel}>Chapters Read</Text>
-          </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statCell}>
-            <Text style={styles.statValue}>{stats.offline}</Text>
-            <Text style={styles.statLabel}>Offline Saved</Text>
-          </View>
-        </View>
+        <TopSubTabBar
+          tabs={PROFILE_TABS}
+          activeKey={activeTab}
+          onChange={setActiveTab}
+        />
 
-        <View style={styles.sectionBand} />
-
-        <Text style={styles.sectionTitle}>Reading Lists</Text>
-        {loading ? (
-          <ActivityIndicator color={TOKENS.colors.brandOrange} style={styles.loader} />
-        ) : lists.length === 0 ? (
-          <Text style={styles.emptyText}>
-            No reading lists yet. Add works to lists from the Library tab.
-          </Text>
-        ) : (
-          lists.map((list) => (
-            <Pressable
-              key={list.id}
-              style={({ pressed }) => [styles.listRow, pressed && styles.rowPressed]}
-              onPress={() => router.push("/(tabs)/library")}
-            >
-              <Text style={styles.listName} numberOfLines={1}>
-                {list.name}
+        {activeTab === "lists" ? (
+          loading ? (
+            <ActivityIndicator
+              color={TOKENS.colors.brandOrange}
+              style={styles.loader}
+            />
+          ) : lists.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyText}>
+                No reading lists yet. Add works to lists from the Library tab.
               </Text>
-              <Text style={styles.listCount}>
-                {list.workIds.length} work{list.workIds.length === 1 ? "" : "s"}
-              </Text>
-            </Pressable>
-          ))
-        )}
-
-        <View style={styles.sectionBand} />
-
-        <Text style={styles.sectionTitle}>Recently Read</Text>
-        {recent.length === 0 ? (
-          <Text style={styles.emptyText}>
-            Nothing read yet. Find a story on Home or Search.
-          </Text>
+            </View>
+          ) : (
+            <View style={styles.listsBox}>
+              {lists.map((list) => (
+                <Pressable
+                  key={list.id}
+                  style={({ pressed }) => [
+                    styles.listRow,
+                    pressed && styles.rowPressed,
+                  ]}
+                  onPress={() => router.push("/(tabs)/library")}
+                >
+                  <Text style={styles.listName} numberOfLines={1}>
+                    {list.name}
+                  </Text>
+                  <Text style={styles.listCount}>
+                    {list.workIds.length} work{list.workIds.length === 1 ? "" : "s"}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )
+        ) : recent.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>
+              Nothing read yet. Find a story on Home or Search.
+            </Text>
+          </View>
         ) : (
           <View style={styles.recentGrid}>
             {recent.map((record) => {
@@ -158,25 +188,29 @@ export default function ProfileScreen() {
                 );
               })();
               return (
-                <BookCoverCard
-                  key={record.work.id}
-                  work={record.work}
-                  localCoverUri={record.localCoverUri}
-                  progress={progress}
-                  showProgressBar
-                  width={104}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/story/[id]",
-                      params: { id: record.work.id },
-                    })
-                  }
-                />
+                <View key={record.work.id} style={{ width: cardWidth }}>
+                  <BookCoverCard
+                    work={record.work}
+                    localCoverUri={record.localCoverUri}
+                    progress={progress}
+                    showProgressBar
+                    isDownloaded={record.downloadedChapters > 0}
+                    width={cardWidth}
+                    onPress={() =>
+                      router.push({
+                        pathname: "/story/[id]",
+                        params: { id: record.work.id },
+                      })
+                    }
+                  />
+                  <Text style={styles.recentTitle} numberOfLines={2}>
+                    {record.work.title}
+                  </Text>
+                </View>
               );
             })}
           </View>
         )}
-        <View style={styles.bottomPad} />
       </ScrollView>
     </View>
   );
@@ -185,7 +219,7 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   iconBtn: {
     width: 36,
@@ -193,48 +227,52 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  scroll: {
+    flex: 1,
+  },
   content: {
     paddingBottom: 24,
   },
-  identityRow: {
-    flexDirection: "row",
-    alignItems: "center",
+  banner: {
+    backgroundColor: "#5C5650",
     paddingHorizontal: 16,
-    paddingVertical: 16,
-    gap: 14,
+    paddingTop: 22,
+    paddingBottom: 18,
+    alignItems: "center",
   },
   avatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    borderWidth: 2.5,
+    borderColor: "#FFFFFF",
     backgroundColor: TOKENS.colors.brandOrange,
     alignItems: "center",
     justifyContent: "center",
+    marginBottom: 10,
   },
   avatarText: {
     color: TOKENS.colors.textOnOrange,
-    fontSize: 20,
+    fontSize: 24,
     fontWeight: "700",
-  },
-  identityBody: {
-    flex: 1,
-    gap: 2,
   },
   displayName: {
     fontSize: 19,
     fontWeight: "600",
-    color: TOKENS.colors.textPrimary,
+    color: "#FFFFFF",
   },
   identitySubtext: {
     fontSize: 12,
-    color: TOKENS.colors.textSecondary,
+    color: "rgba(255,255,255,0.78)",
+    marginTop: 2,
   },
-  statsBar: {
+  statsRow: {
     flexDirection: "row",
+    width: "100%",
+    marginTop: 18,
+    paddingTop: 12,
     borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: TOKENS.colors.borderHairline,
-    paddingVertical: 12,
+    borderTopColor: "rgba(255,255,255,0.18)",
   },
   statCell: {
     flex: 1,
@@ -242,53 +280,48 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   statValue: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: "700",
-    color: TOKENS.colors.textPrimary,
+    color: "#FFFFFF",
   },
   statLabel: {
-    fontSize: 10,
-    color: TOKENS.colors.textSecondary,
+    fontSize: 11,
+    color: "rgba(255,255,255,0.8)",
     textAlign: "center",
   },
-  statDivider: {
-    width: 1,
-    backgroundColor: TOKENS.colors.borderHairline,
-  },
-  sectionBand: {
-    height: TOKENS.layout.sectionBandHeight,
-    backgroundColor: TOKENS.colors.bgSectionBand,
-    marginTop: 12,
-  },
-  sectionTitle: {
-    fontSize: TOKENS.typography.sectionHeader.fontSize,
-    fontWeight: "700",
-    color: TOKENS.colors.textPrimary,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 8,
-  },
   loader: {
-    marginVertical: 16,
+    marginVertical: 24,
+  },
+  emptyCard: {
+    backgroundColor: TOKENS.colors.bgPrimary,
+    margin: 12,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderHairline,
+    borderRadius: TOKENS.radius.card,
   },
   emptyText: {
     fontSize: 13,
     lineHeight: 19,
     color: TOKENS.colors.textSecondary,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    textAlign: "center",
+  },
+  listsBox: {
+    backgroundColor: TOKENS.colors.bgPrimary,
+    borderBottomWidth: 1,
+    borderBottomColor: TOKENS.colors.borderHairline,
   },
   listRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: TOKENS.colors.bgChip,
+    borderBottomColor: TOKENS.colors.borderHairline,
   },
   rowPressed: {
-    backgroundColor: TOKENS.colors.bgSectionBand,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   listName: {
     flex: 1,
@@ -304,10 +337,12 @@ const styles = StyleSheet.create({
   recentGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    paddingHorizontal: 12,
+    padding: 12,
     gap: 12,
   },
-  bottomPad: {
-    height: 16,
+  recentTitle: {
+    ...TOKENS.typography.cardTitle,
+    color: TOKENS.colors.textPrimary,
+    marginTop: 5,
   },
 });

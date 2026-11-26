@@ -1,7 +1,7 @@
 import type { UnifiedParagraph } from './types.js';
 
 export interface SanitizeOptions {
-  /** Base path/URL for the relay media proxy. Defaults to "/api/media". */
+  /** Optional base path/URL for a media proxy. Defaults to "" (direct URLs). */
   mediaProxyBase?: string;
   /** Optional map of Wattpad paragraphId -> comment count. */
   commentCounts?: Readonly<Record<string, number>>;
@@ -192,31 +192,22 @@ function escapeHtmlAttr(input: string): string {
   return escapeHtmlText(input).replace(/"/g, '&quot;');
 }
 
-/**
- * Rewrites an upstream image URL to route through the relay's `/api/media` proxy.
- * Returns `null` if the URL is empty, malformed, or uses a disallowed protocol.
- */
-export function rewriteMediaUrl(
-  rawUrl: string | null | undefined,
-  mediaProxyBase = '/api/media',
-): string | null {
-  if (!rawUrl) return null;
+function unwrapAndValidateMediaUrl(rawUrl: string): URL | null {
+  let candidate = rawUrl.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!candidate) return null;
 
-  // Strip ASCII control characters and surrounding whitespace to defeat `java\tscript:` bypasses.
-  const cleaned = rawUrl.replace(/[\u0000-\u001F\u007F]/g, '').trim();
-  if (!cleaned) return null;
-
-  const base = mediaProxyBase.replace(/\/+$/, '');
-
-  // Avoid double-wrapping already-proxied URLs.
-  if (cleaned.startsWith(`${base}?url=`)) {
-    return cleaned;
-  }
-  if (cleaned.startsWith('/api/media?url=')) {
-    return `${base}${cleaned.slice('/api/media'.length)}`;
+  if (candidate.startsWith('/api/media?')) {
+    try {
+      const inner = new URL(candidate, 'https://placeholder.local').searchParams.get('url');
+      if (!inner) return null;
+      candidate = inner.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+      if (!candidate) return null;
+    } catch {
+      return null;
+    }
   }
 
-  const normalized = cleaned.startsWith('//') ? `https:${cleaned}` : cleaned;
+  const normalized = candidate.startsWith('//') ? `https:${candidate}` : candidate;
 
   let parsed: URL;
   try {
@@ -229,7 +220,52 @@ export function rewriteMediaUrl(
     return null;
   }
 
-  return `${base}?url=${encodeURIComponent(parsed.toString())}`;
+  if (parsed.pathname.endsWith('/api/media') && parsed.searchParams.has('url')) {
+    const inner = parsed.searchParams.get('url');
+    if (!inner) return null;
+    const cleanedInner = inner.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+    if (!cleanedInner) return null;
+    const normalizedInner = cleanedInner.startsWith('//') ? `https:${cleanedInner}` : cleanedInner;
+    try {
+      parsed = new URL(normalizedInner);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+  }
+
+  return parsed;
+}
+
+/**
+ * Validates an upstream image URL (unwrapping any legacy `/api/media?url=...` proxy wrapper)
+ * and returns a clean `http:`/`https:` URL, or `null` if empty, malformed, or unsafe.
+ */
+export function sanitizeMediaUrl(rawUrl: string | null | undefined): string | null {
+  return rewriteMediaUrl(rawUrl, '');
+}
+
+/**
+ * Validates an upstream image URL (unwrapping any legacy `/api/media?url=...` wrapper).
+ * When `mediaProxyBase` is non-empty, wraps the URL for that proxy; otherwise returns the direct URL.
+ */
+export function rewriteMediaUrl(
+  rawUrl: string | null | undefined,
+  mediaProxyBase = '',
+): string | null {
+  if (!rawUrl) return null;
+
+  const parsed = unwrapAndValidateMediaUrl(rawUrl);
+  if (!parsed) return null;
+
+  const base = mediaProxyBase.trim().replace(/\/+$/, '');
+  if (base) {
+    return `${base}?url=${encodeURIComponent(parsed.toString())}`;
+  }
+
+  return parsed.toString();
 }
 
 /**
@@ -468,7 +504,7 @@ function sanitizeHtmlInternal(
   options: SanitizeOptions,
   preserveBlockBreaks: boolean,
 ): string {
-  const mediaProxyBase = options.mediaProxyBase ?? '/api/media';
+  const mediaProxyBase = options.mediaProxyBase ?? '';
   const tokens = tokenizeHtml(rawHtml);
 
   const out: string[] = [];
@@ -620,7 +656,7 @@ export function splitIntoParagraphs(
   rawHtml: string,
   options: SanitizeOptions = {},
 ): UnifiedParagraph[] {
-  const mediaProxyBase = options.mediaProxyBase ?? '/api/media';
+  const mediaProxyBase = options.mediaProxyBase ?? '';
   const commentCounts = options.commentCounts;
   const tokens = tokenizeHtml(rawHtml);
 

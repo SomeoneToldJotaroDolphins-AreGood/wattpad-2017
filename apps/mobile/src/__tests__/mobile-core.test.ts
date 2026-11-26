@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { UnifiedChapter, UnifiedWork } from "@wattpad2017/shared";
 import {
-  normalizeRelayBaseUrl,
-  RelayClient,
-  RelayError,
-  resolveRelayMediaUrl,
-} from "../api/relayClient";
+  DirectClient,
+  resolveDirectMediaUrl,
+  UpstreamError,
+} from "../api/directClient";
 import {
   createSerialQueue,
   downloadWorkOfflineWithDeps,
@@ -20,8 +19,11 @@ import {
 
 describe("2017 design tokens & formatting", () => {
   it("matches strict 2017 Wattpad visual geometry and colors", () => {
-    assert.equal(TOKENS.colors.brandOrange, "#FF500A");
+    assert.equal(TOKENS.colors.brandOrange, "#FF9912");
+    assert.equal(TOKENS.colors.brandOrangePressed, "#FF8C00");
     assert.equal(TOKENS.colors.completedTeal, "#00B2B2");
+    assert.equal(TOKENS.colors.bgLibraryCanvas, "#F8F7F2");
+    assert.equal(TOKENS.colors.borderHairline, "#DED8CF");
     assert.equal(TOKENS.colors.ao3Crimson, "#990000");
     assert.equal(TOKENS.layout.coverAspectRatio, 0.64);
     assert.ok(TOKENS.radius.cover <= 4);
@@ -30,7 +32,7 @@ describe("2017 design tokens & formatting", () => {
 
     assert.equal(getReaderPalette("night", true).bg, "#000000");
     assert.equal(getReaderPalette("night", false).bg, "#181818");
-    assert.equal(getReaderPalette("sepia", false).bg, "#F4ECD8");
+    assert.equal(getReaderPalette("sepia", false).bg, "#FBF0DA");
   });
 
   it("hashes AO3 cover palettes deterministically by primary fandom", () => {
@@ -51,72 +53,171 @@ describe("2017 design tokens & formatting", () => {
   });
 });
 
-describe("RelayClient network isolation & headers", () => {
-  it("blocks direct upstream hosts as relay base URLs", () => {
-    assert.throws(
-      () => normalizeRelayBaseUrl("https://www.wattpad.com"),
-      /Direct upstream URLs are blocked/,
-    );
-    assert.throws(
-      () => normalizeRelayBaseUrl("https://archiveofourown.org"),
-      /Direct upstream URLs are blocked/,
+describe("DirectClient media URLs & AO3 cookie isolation", () => {
+  it("resolves direct media URLs, unwraps legacy proxy URLs, preserves file:// URIs, and rejects unsafe schemes", () => {
+    assert.equal(
+      resolveDirectMediaUrl("https://img.wattpad.com/cover/123.jpg"),
+      "https://img.wattpad.com/cover/123.jpg",
     );
     assert.equal(
-      normalizeRelayBaseUrl("https://my-relay.vercel.app/"),
-      "https://my-relay.vercel.app",
+      resolveDirectMediaUrl("//img.wattpad.com/cover/999-256-k1.jpg"),
+      "https://img.wattpad.com/cover/999-256-k1.jpg",
     );
-  });
-
-  it("rewrites media URLs through /api/media and preserves file:// URIs", () => {
     assert.equal(
-      resolveRelayMediaUrl(
-        "https://img.wattpad.com/cover/123.jpg",
-        "https://my-relay.vercel.app",
+      resolveDirectMediaUrl(
+        "/api/media?url=https%3A%2F%2Fimg.wattpad.com%2F1.jpg",
       ),
-      "https://my-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2F123.jpg",
+      "https://img.wattpad.com/1.jpg",
     );
     assert.equal(
-      resolveRelayMediaUrl(
-        "/api/media?url=abc",
-        "https://my-relay.vercel.app",
+      resolveDirectMediaUrl(
+        "https://old-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2F2.jpg",
       ),
-      "https://my-relay.vercel.app/api/media?url=abc",
+      "https://img.wattpad.com/2.jpg",
     );
     assert.equal(
-      resolveRelayMediaUrl("file:///covers/wp_1.img", "https://my-relay.vercel.app"),
+      resolveDirectMediaUrl("file:///covers/wp_1.img"),
       "file:///covers/wp_1.img",
     );
+    assert.equal(resolveDirectMediaUrl("javascript:alert(1)"), null);
+    assert.equal(resolveDirectMediaUrl("data:image/png;base64,abc"), null);
+    assert.equal(resolveDirectMediaUrl(""), null);
+
+    const client = new DirectClient();
+    assert.deepEqual(client.getMediaRequest("file:///covers/a.img"), {
+      uri: "file:///covers/a.img",
+      headers: {},
+    });
+    assert.deepEqual(
+      client.getMediaRequest("https://img.wattpad.com/cover/1.jpg"),
+      {
+        uri: "https://img.wattpad.com/cover/1.jpg",
+        headers: {},
+      },
+    );
+    assert.equal(client.getMediaRequest("javascript:alert(1)"), null);
   });
 
-  it("forwards X-Upstream-Cookie only for AO3 requests and never Wattpad", async () => {
-    const seenHeaders: Record<string, string>[] = [];
-    const mockFetch: typeof fetch = async (_url, init) => {
-      seenHeaders.push((init?.headers as Record<string, string>) ?? {});
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+  it("sends AO3 cookie only to archiveofourown.org and never to wattpad.com", async () => {
+    const seenRequests: Array<{ url: string; cookie: string | null }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenRequests.push({ url, cookie: headers.get("cookie") });
+
+      if (url.includes("wattpad.com")) {
+        return new Response(
+          JSON.stringify({
+            id: "123",
+            title: "WP Story",
+            user: { name: "author", username: "author" },
+            parts: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        `<div id="workskin">
+          <div class="preface group">
+            <h2 class="title heading">AO3 Story</h2>
+            <h3 class="byline heading"><a rel="author" href="/users/ao3_auth">ao3_auth</a></h3>
+          </div>
+          <dl class="work meta group"><dd class="language">English</dd></dl>
+          <dl class="stats"><dd class="chapters">1/1</dd><dd class="kudos">5</dd><dd class="hits">10</dd></dl>
+        </div>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
     };
 
-    const client = new RelayClient({
-      getConfig: () => ({
-        baseUrl: "https://my-relay.vercel.app",
-        secret: "top-secret",
-        ao3Cookie: "_otwarchive_session=abc",
-      }),
+    const client = new DirectClient({
+      getAo3Cookie: () => "_otwarchive_session=abc",
       fetchImpl: mockFetch,
+      ao3MinDelayMs: 0,
     });
 
     await client.getWork("wattpad", "123");
     await client.getWork("ao3", "456");
 
-    assert.equal(seenHeaders[0]?.["X-Relay-Secret"], "top-secret");
-    assert.equal(seenHeaders[0]?.["X-Upstream-Cookie"], undefined);
-    assert.equal(seenHeaders[1]?.["X-Relay-Secret"], "top-secret");
-    assert.equal(
-      seenHeaders[1]?.["X-Upstream-Cookie"],
-      "_otwarchive_session=abc",
+    assert.ok(seenRequests[0]?.url.includes("wattpad.com"));
+    assert.equal(seenRequests[0]?.cookie, null);
+    assert.ok(seenRequests[1]?.url.includes("archiveofourown.org"));
+    assert.equal(seenRequests[1]?.cookie, "_otwarchive_session=abc");
+  });
+
+  it("aggregates and interleaves dual-source discover and search with partial-failure warnings", async () => {
+    const wpSearchPayload = {
+      stories: [
+        {
+          id: "101",
+          title: "WP One",
+          completed: true,
+          user: { name: "w_author", username: "w_author" },
+          parts: [{ id: "wp1", title: "Part 1" }],
+        },
+      ],
+      total: 1,
+    };
+    const ao3SearchHtml = `
+      <html><body>
+        <ol class="work index group">
+          <li class="work blurb group" id="work_202">
+            <div class="header module">
+              <h4 class="heading">
+                <a href="/works/202">AO3 One</a>
+                by <a rel="author" href="/users/a_author">a_author</a>
+              </h4>
+            </div>
+            <dl class="stats">
+              <dd class="chapters">1/1</dd>
+              <dd class="kudos">20</dd>
+              <dd class="hits">100</dd>
+            </dl>
+          </li>
+        </ol>
+      </body></html>
+    `;
+
+    const dualClient = new DirectClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("wattpad.com")) {
+          return new Response(JSON.stringify(wpSearchPayload), { status: 200 });
+        }
+        return new Response(ao3SearchHtml, { status: 200 });
+      },
+      ao3MinDelayMs: 0,
+    });
+
+    const discovered = await dualClient.discover("all");
+    assert.equal(discovered.featured.length, 2);
+    assert.ok(discovered.shelves.some((s) => s.source === "wattpad"));
+    assert.ok(discovered.shelves.some((s) => s.source === "ao3"));
+
+    const searched = await dualClient.search({ source: "all", q: "test" });
+    assert.deepEqual(
+      searched.items.map((w) => w.id),
+      ["wp:101", "ao3:202"],
     );
+    assert.equal(searched.warnings, undefined);
+
+    const partialClient = new DirectClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("wattpad.com")) {
+          return new Response("Down", { status: 502 });
+        }
+        return new Response(ao3SearchHtml, { status: 200 });
+      },
+      ao3MinDelayMs: 0,
+    });
+
+    const partialSearch = await partialClient.search({ source: "all", q: "test" });
+    assert.deepEqual(
+      partialSearch.items.map((w) => w.id),
+      ["ao3:202"],
+    );
+    assert.deepEqual(partialSearch.warnings, ["Wattpad search failed."]);
   });
 });
 
@@ -224,65 +325,15 @@ describe("downloadWorkOfflineWithDeps", () => {
     assert.deepEqual(fetched, ["c1"]);
   });
 
-  it("handles protocol-relative media URLs and never throws in getMediaRequest on invalid baseUrl", () => {
+  it("handles protocol-relative media URLs cleanly in DirectClient", () => {
     assert.equal(
-      resolveRelayMediaUrl(
-        "//img.wattpad.com/cover/999-256-k1.jpg",
-        "https://relay.example.com",
-      ),
-      "https://relay.example.com/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2F999-256-k1.jpg",
-    );
-
-    const brokenClient = new RelayClient({
-      getConfig: () => ({
-        baseUrl: "https://www.wattpad.com",
-        secret: "s3cr3t",
-      }),
-    });
-    assert.equal(
-      brokenClient.getMediaRequest("https://img.wattpad.com/cover/1.jpg"),
-      null,
+      resolveDirectMediaUrl("//img.wattpad.com/cover/999-256-k1.jpg"),
+      "https://img.wattpad.com/cover/999-256-k1.jpg",
     );
   });
 
-  it("allows file:// covers when relay config is empty and rewrites old relay media URLs cleanly", () => {
-    const unconfiguredClient = new RelayClient({
-      getConfig: () => ({ baseUrl: "", secret: "" }),
-    });
-    assert.deepEqual(unconfiguredClient.getMediaRequest("file:///covers/a.img"), {
-      uri: "file:///covers/a.img",
-      headers: {},
-    });
-
-    assert.equal(
-      resolveRelayMediaUrl(
-        "https://old-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2F1.jpg",
-        "https://new-relay.vercel.app",
-      ),
-      "https://new-relay.vercel.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2F1.jpg",
-    );
-  });
-
-  it("parses retryAfterSec JSON and Retry-After headers on 429/503 responses", async () => {
-    const clientFromJson = new RelayClient({
-      getConfig: () => ({ baseUrl: "https://relay.example.com", secret: "key" }),
-      fetchImpl: async () =>
-        new Response(
-          JSON.stringify({ error: "Rate limited", retryAfterSec: 12 }),
-          { status: 429, headers: { "Content-Type": "application/json" } },
-        ),
-    });
-
-    await assert.rejects(
-      () => clientFromJson.getWork("ao3", "1"),
-      (err: unknown) =>
-        err instanceof RelayError &&
-        err.status === 429 &&
-        err.retryAfterSeconds === 12,
-    );
-
-    const clientFromHeader = new RelayClient({
-      getConfig: () => ({ baseUrl: "https://relay.example.com", secret: "key" }),
+  it("propagates status and Retry-After on rate-limited upstream responses", async () => {
+    const clientFromHeader = new DirectClient({
       fetchImpl: async () =>
         new Response("Service unavailable", {
           status: 503,
@@ -291,9 +342,9 @@ describe("downloadWorkOfflineWithDeps", () => {
     });
 
     await assert.rejects(
-      () => clientFromHeader.getWork("ao3", "1"),
+      () => clientFromHeader.getWork("wattpad", "1"),
       (err: unknown) =>
-        err instanceof RelayError &&
+        err instanceof UpstreamError &&
         err.status === 503 &&
         err.retryAfterSeconds === 9,
     );
@@ -311,10 +362,10 @@ describe("downloadWorkOfflineWithDeps", () => {
         fetchChapter: async (_src, _wId, chId) => {
           attemptsByChapter[chId] = (attemptsByChapter[chId] ?? 0) + 1;
           if (chId === "c1" && attemptsByChapter[chId] === 1) {
-            throw new RelayError(429, "Rate limited", 3);
+            throw new UpstreamError("Rate limited", 429, 3);
           }
           if (chId === "c2") {
-            throw new RelayError(503, "Service unavailable");
+            throw new UpstreamError("Service unavailable", 503);
           }
           return {
             id: chId,
@@ -375,103 +426,154 @@ describe("downloadWorkOfflineWithDeps", () => {
   });
 });
 
-describe("Phase 4 dual-source search -> detail -> offline flow", () => {
-  it("searches, opens, adds to library, and downloads both Wattpad and AO3 works strictly via relay", async () => {
+describe("Phase 4 dual-source search -> detail -> offline flow (on-device DirectClient)", () => {
+  it("searches, opens, adds to library, and downloads both Wattpad and AO3 works directly on-device", async () => {
     const requestedUrls: string[] = [];
-    const seenHeaders: Record<string, string | null>[] = [];
+    const seenCookies: Array<string | null> = [];
 
-    const wpWork: UnifiedWork = {
-      id: "wp:901",
-      source: "wattpad",
-      sourceId: "901",
+    const rawWpStory = {
+      id: "901",
       title: "Midnight in Istanbul",
-      author: { name: "bosphorus_pen", id: "bosphorus_pen" },
-      coverUrl: "https://relay.example.com/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2F901.jpg",
-      summary: "<p>A 2017 classic.</p>",
-      status: "ongoing",
-      language: "en",
-      stats: { reads: 12000, votes: 840, parts: 2 },
-      tags: { freeform: ["romance", "istanbul"] },
-      chapters: [
-        { id: "wp_ch_1", index: 0, title: "Part 1" },
-        { id: "wp_ch_2", index: 1, title: "Part 2" },
+      user: { name: "bosphorus_pen", username: "bosphorus_pen" },
+      cover: "https://img.wattpad.com/cover/901.jpg",
+      description: "<p>A 2017 classic.</p>",
+      completed: false,
+      language: { name: "en" },
+      readCount: 12000,
+      voteCount: 840,
+      tags: ["romance", "istanbul"],
+      parts: [
+        { id: "wp_ch_1", title: "Part 1" },
+        { id: "wp_ch_2", title: "Part 2" },
       ],
-      updatedAt: "2026-11-20T10:00:00Z",
+      modifyDate: "2026-11-20T10:00:00Z",
     };
 
-    const ao3Work: UnifiedWork = {
-      id: "ao3:777",
-      source: "ao3",
-      sourceId: "777",
-      title: "The Amber Case",
-      author: { name: "baker_ink", id: "baker_ink" },
-      coverUrl: null,
-      summary: "<p>Fog on Baker Street.</p>",
-      status: "completed",
-      rating: "Teen And Up Audiences",
-      language: "en",
-      stats: { reads: 25000, votes: 1900, parts: 2, expectedParts: 2, wordCount: 9800 },
-      tags: {
-        fandoms: ["Sherlock (TV)"],
-        relationships: ["Sherlock/John"],
-        characters: ["Sherlock Holmes"],
-        freeform: ["Case Fic", "Slow Burn"],
-      },
-      chapters: [
-        { id: "ao3_ch_1", index: 0, title: "Chapter 1" },
-        { id: "ao3_ch_2", index: 1, title: "Chapter 2" },
-      ],
-      updatedAt: "2026-11-21T10:00:00Z",
-    };
+    const rawAo3SearchHtml = `
+      <html><body>
+        <ol class="work index group">
+          <li class="work blurb group" id="work_777">
+            <div class="header module">
+              <h4 class="heading">
+                <a href="/works/777">The Amber Case</a>
+                by <a rel="author" href="/users/baker_ink">baker_ink</a>
+              </h4>
+              <h5 class="fandoms heading"><a class="tag">Sherlock (TV)</a></h5>
+              <ul class="required-tags">
+                <li><span class="rating" title="Teen And Up Audiences">T</span></li>
+                <li><span class="complete-yes" title="Complete Work">Complete</span></li>
+              </ul>
+              <p class="datetime">2026-11-21</p>
+            </div>
+            <ul class="tags commas">
+              <li class="relationships"><a class="tag">Sherlock/John</a></li>
+              <li class="characters"><a class="tag">Sherlock Holmes</a></li>
+              <li class="freeforms"><a class="tag">Case Fic</a></li>
+              <li class="freeforms"><a class="tag">Slow Burn</a></li>
+            </ul>
+            <blockquote class="userstuff summary"><p>Fog on Baker Street.</p></blockquote>
+            <dl class="stats">
+              <dd class="language">en</dd>
+              <dd class="words">9,800</dd>
+              <dd class="chapters">2/2</dd>
+              <dd class="kudos">1,900</dd>
+              <dd class="hits">25,000</dd>
+            </dl>
+          </li>
+        </ol>
+      </body></html>
+    `;
 
-    const client = new RelayClient({
-      getConfig: () => ({
-        baseUrl: "https://relay.example.com",
-        secret: "top-secret-key",
-        ao3Cookie: "_otwarchive_session=abc123",
-      }),
+    const rawAo3WorkHtml = `
+      <div id="workskin">
+        <div class="preface group">
+          <h2 class="title heading">The Amber Case</h2>
+          <h3 class="byline heading"><a rel="author" href="/users/baker_ink">baker_ink</a></h3>
+          <div class="summary module"><blockquote class="userstuff"><p>Fog on Baker Street.</p></blockquote></div>
+        </div>
+        <select id="selected_id">
+          <option value="ao3_ch_1" selected="selected">1. Chapter 1</option>
+          <option value="ao3_ch_2">2. Chapter 2</option>
+        </select>
+        <dl class="work meta group">
+          <dd class="rating tags"><a class="tag">Teen And Up Audiences</a></dd>
+          <dd class="fandom tags"><a class="tag">Sherlock (TV)</a></dd>
+          <dd class="language">en</dd>
+        </dl>
+        <dl class="stats">
+          <dd class="words">9,800</dd>
+          <dd class="chapters">2/2</dd>
+          <dd class="kudos">1,900</dd>
+          <dd class="hits">25,000</dd>
+        </dl>
+        <div id="chapters">
+          <div class="chapter">
+            <h3 class="title">Chapter Prose</h3>
+            <div class="userstuff"><p>Offline chapter prose.</p></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const client = new DirectClient({
+      getAo3Cookie: () => "_otwarchive_session=abc123",
+      ao3MinDelayMs: 0,
       fetchImpl: async (input, init) => {
         const urlStr = String(input);
         requestedUrls.push(urlStr);
         const headers = new Headers(init?.headers);
-        seenHeaders.push({
-          secret: headers.get("x-relay-secret"),
-          cookie: headers.get("x-upstream-cookie"),
-        });
+        seenCookies.push(headers.get("cookie"));
 
         const url = new URL(urlStr);
-        if (url.pathname === "/api/search") {
-          const src = url.searchParams.get("source");
-          const items = src === "wattpad" ? [wpWork] : [ao3Work];
-          return new Response(JSON.stringify({ items, page: 1, hasMore: false }), {
+        if (url.hostname === "api.wattpad.com" && url.pathname === "/v4/stories") {
+          return new Response(
+            JSON.stringify({ stories: [rawWpStory], total: 1 }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (
+          url.hostname === "www.wattpad.com" &&
+          url.pathname === "/api/v3/stories/901"
+        ) {
+          return new Response(JSON.stringify(rawWpStory), {
             status: 200,
             headers: { "content-type": "application/json" },
           });
         }
-        if (url.pathname === "/api/works/wattpad/901") {
-          return new Response(JSON.stringify(wpWork), { status: 200 });
+        if (
+          url.hostname === "www.wattpad.com" &&
+          url.pathname === "/apiv2/"
+        ) {
+          const page = url.searchParams.get("page");
+          if (page === "0") {
+            return new Response("<p>Offline chapter prose.</p>", {
+              status: 200,
+            });
+          }
+          return new Response("", { status: 200 });
         }
-        if (url.pathname === "/api/works/ao3/777") {
-          return new Response(JSON.stringify(ao3Work), { status: 200 });
+        if (
+          url.hostname === "archiveofourown.org" &&
+          url.pathname === "/works/search"
+        ) {
+          return new Response(rawAo3SearchHtml, { status: 200 });
         }
-        if (url.pathname.startsWith("/api/chapters/")) {
-          const [, , , src, workId, chId] = url.pathname.split("/");
-          const chapter: UnifiedChapter = {
-            id: chId ?? "unknown",
-            workId: src === "wattpad" ? `wp:${workId}` : `ao3:${workId}`,
-            source: src === "wattpad" ? "wattpad" : "ao3",
-            title: `Title ${chId}`,
-            index: 0,
-            paragraphs: [{ index: 0, html: "Offline chapter prose." }],
-          };
-          return new Response(JSON.stringify(chapter), { status: 200 });
+        if (
+          url.hostname === "archiveofourown.org" &&
+          url.pathname.startsWith("/works/777")
+        ) {
+          return new Response(rawAo3WorkHtml, { status: 200 });
         }
         return new Response("Not Found", { status: 404 });
       },
     });
 
     // 1. Search Wattpad & AO3 with AO3 filters + warnings
-    const wpSearch = await client.search({ source: "wattpad", q: "istanbul", limit: 20 });
+    const wpSearch = await client.search({
+      source: "wattpad",
+      q: "istanbul",
+      limit: 20,
+    });
     const ao3Search = await client.search({
       source: "ao3",
       q: "amber",
@@ -486,13 +588,19 @@ describe("Phase 4 dual-source search -> detail -> offline flow", () => {
     });
 
     assert.equal(wpSearch.items[0]?.id, "wp:901");
+    assert.equal(
+      wpSearch.items[0]?.coverUrl,
+      "https://img.wattpad.com/cover/901.jpg",
+    );
     assert.equal(ao3Search.items[0]?.id, "ao3:777");
     assert.ok(requestedUrls[0]?.includes("limit=20"));
-    assert.ok(requestedUrls[1]?.includes("warnings=no_warnings"));
-    assert.ok(requestedUrls[1]?.includes("completedOnly=true"));
+    assert.ok(
+      requestedUrls[1]?.includes("work_search%5Barchive_warning_ids%5D%5B%5D=16"),
+    );
+    assert.ok(requestedUrls[1]?.includes("work_search%5Bcomplete%5D=T"));
     // Wattpad requests must NOT leak AO3 cookie; AO3 requests MUST forward it
-    assert.equal(seenHeaders[0]?.cookie, null);
-    assert.equal(seenHeaders[1]?.cookie, "_otwarchive_session=abc123");
+    assert.equal(seenCookies[0], null);
+    assert.equal(seenCookies[1], "_otwarchive_session=abc123");
 
     // 2. Open details + save to local library + download offline sequentially
     const localWorks = new Map<string, UnifiedWork>();
@@ -513,7 +621,7 @@ describe("Phase 4 dual-source search -> detail -> offline flow", () => {
               .map((c) => c.id),
           fetchChapter: (src, sId, cId) => client.getChapter(src, sId, cId),
           saveChapter: async (ch) => {
-            localChapters.set(ch.id, ch);
+            localChapters.set(`${ch.workId}:${ch.id}`, ch);
           },
           downloadCover: async (wId, coverUrl) =>
             coverUrl ? `file:///doc/covers/${wId}.jpg` : null,
@@ -534,12 +642,14 @@ describe("Phase 4 dual-source search -> detail -> offline flow", () => {
     assert.equal(coverFiles.get("wp:901"), "file:///doc/covers/wp:901.jpg");
     assert.equal(coverFiles.get("ao3:777"), undefined);
 
-    // Every single network request stayed strictly on the relay host with X-Relay-Secret
-    for (const u of requestedUrls) {
-      assert.ok(u.startsWith("https://relay.example.com/api/"));
-    }
-    for (const h of seenHeaders) {
-      assert.equal(h.secret, "top-secret-key");
-    }
+    // Every request targeted the real upstream host directly (no proxy/relay)
+    assert.ok(
+      requestedUrls.every(
+        (u) =>
+          u.startsWith("https://api.wattpad.com/") ||
+          u.startsWith("https://www.wattpad.com/") ||
+          u.startsWith("https://archiveofourown.org/"),
+      ),
+    );
   });
 });

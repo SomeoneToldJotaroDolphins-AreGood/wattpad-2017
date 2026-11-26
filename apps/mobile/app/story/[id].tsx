@@ -36,7 +36,7 @@ import {
   type UnifiedWork,
   type WorkId,
 } from "@wattpad2017/shared";
-import { relayClient } from "../../src/api/client";
+import { apiClient } from "../../src/api/client";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import { ReadingListModal } from "../../src/components/ReadingListModal";
 import { StatRow } from "../../src/components/StatRow";
@@ -68,10 +68,7 @@ export default function StoryDetailScreen() {
   const { id: rawId } = useLocalSearchParams<{ id?: string | string[] }>();
   const id = Array.isArray(rawId) ? rawId[0] : rawId;
 
-  const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const relaySecret = useConfigStore((s) => s.relaySecret);
   const configVersion = useConfigStore((s) => s.configVersion);
-  const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
 
   const parsed = useMemo(() => (id ? parseWorkId(id) : null), [id]);
   const workId = parsed ? (id as WorkId) : null;
@@ -122,12 +119,12 @@ export default function StoryDetailScreen() {
 
   const remoteQuery = useQuery({
     queryKey: ["work", workId, configVersion],
-    enabled: Boolean(parsed && isRelayConfigured),
+    enabled: Boolean(parsed),
     staleTime: 5 * 60 * 1000,
     retry: 1,
     queryFn: ({ signal }) => {
       if (!parsed) throw new Error("Invalid story ID");
-      return relayClient.getWork(parsed.source, parsed.sourceId, signal);
+      return apiClient.getWork(parsed.source, parsed.sourceId, signal);
     },
   });
 
@@ -187,7 +184,7 @@ export default function StoryDetailScreen() {
       };
     }
     if (work.coverUrl && !heroRemoteFailed) {
-      const req = relayClient.getMediaRequest(work.coverUrl);
+      const req = apiClient.getMediaRequest(work.coverUrl);
       if (req) {
         return { kind: "remote" as const, source: req };
       }
@@ -203,7 +200,7 @@ export default function StoryDetailScreen() {
 
   const authorAvatarSource = useMemo(() => {
     if (!work?.author.avatarUrl || avatarFailed) return null;
-    return relayClient.getMediaRequest(work.author.avatarUrl);
+    return apiClient.getMediaRequest(work.author.avatarUrl);
   }, [work?.author.avatarUrl, avatarFailed, configVersion]);
 
   const handleToggleLibrary = async () => {
@@ -282,21 +279,13 @@ export default function StoryDetailScreen() {
       return;
     }
 
-    if (!isRelayConfigured) {
-      Alert.alert(
-        "Relay Not Configured",
-        "Configure your Relay Base URL and secret in Settings to download chapters offline.",
-      );
-      return;
-    }
-
     const controller = new AbortController();
     downloadAbortRef.current = controller;
 
     let workToDownload = work;
     if (workToDownload.chapters.length === 0 && parsed) {
       try {
-        workToDownload = await relayClient.getWork(
+        workToDownload = await apiClient.getWork(
           parsed.source,
           parsed.sourceId,
           controller.signal,
@@ -305,7 +294,7 @@ export default function StoryDetailScreen() {
         if (!controller.signal.aborted) {
           Alert.alert(
             "Unable to Load Chapters",
-            "Connect to your relay to fetch the chapter list before downloading.",
+            "Check your internet connection to fetch the chapter list before downloading.",
           );
         }
         if (downloadAbortRef.current === controller) {
@@ -466,7 +455,7 @@ export default function StoryDetailScreen() {
         <Text style={styles.loadingText}>
           {remoteQuery.error instanceof Error
             ? remoteQuery.error.message
-            : "Connect to your relay to load this story."}
+            : "Check your internet connection to load this story."}
         </Text>
         <View style={styles.errorActions}>
           <Pressable
@@ -1099,18 +1088,18 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
-    borderColor: "#CCCCCC",
+    borderColor: TOKENS.colors.borderButton,
     backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
   },
   squareBtnActive: {
-    backgroundColor: TOKENS.colors.brandOrange,
-    borderColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
+    borderColor: TOKENS.colors.completedTeal,
   },
   squareBtnOffline: {
     borderColor: TOKENS.colors.completedTeal,
-    backgroundColor: "#F0FAFA",
+    backgroundColor: "#E8F8F8",
   },
   dlProgressLabel: {
     fontSize: 11,
@@ -1127,7 +1116,7 @@ const styles = StyleSheet.create({
   },
   dlFill: {
     height: 3,
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
   dlMetaRow: {
     flexDirection: "row",
@@ -1195,7 +1184,7 @@ const styles = StyleSheet.create({
   },
   sectionBand: {
     height: 8,
-    backgroundColor: TOKENS.colors.bgSectionBand,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   bodySection: {
     padding: 16,
@@ -1319,7 +1308,7 @@ const styles = StyleSheet.create({
     width: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: TOKENS.colors.completedTeal,
+    backgroundColor: TOKENS.colors.offlineBadgeBg,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1342,6 +1331,6 @@ const styles = StyleSheet.create({
     fontWeight: "500",
   },
   dangerText: {
-    color: "#C62828",
+    color: TOKENS.colors.ao3Crimson,
   },
 });

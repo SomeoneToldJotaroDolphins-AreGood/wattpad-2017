@@ -8,12 +8,12 @@ import {
   View,
 } from "react-native";
 import type { UnifiedParagraph } from "@wattpad2017/shared";
-import { MessageCircle } from "lucide-react-native";
-import { relayClient } from "../api/client";
+import { apiClient } from "../api/client";
 import type { ReaderPalette } from "../theme/tokens";
 import { useConfigStore } from "../store/useConfigStore";
 import type { ReaderFontKey, ReaderLineSpacing } from "../store/useReaderStore";
 import { parseParagraphHtml } from "../utils/richText";
+import { CommentBubbleIcon } from "./WattpadIcons";
 
 export const LINE_HEIGHT_MULTIPLIER: Record<ReaderLineSpacing, number> = {
   compact: 1.35,
@@ -82,15 +82,17 @@ export function ReaderParagraph({
         {nodes.map((node, nodeIndex) => {
           if (node.kind === "rule") {
             return (
-              <View
+              <Text
                 key={nodeIndex}
-                style={[styles.rule, { backgroundColor: palette.border }]}
-              />
+                style={[styles.sceneBreak, { color: palette.secondary }]}
+              >
+                * * *
+              </Text>
             );
           }
           if (node.kind === "image") {
             if (failedImages[node.url]) return null;
-            const source = relayClient.getMediaRequest(node.url);
+            const source = apiClient.getMediaRequest(node.url);
             if (!source) return null;
             return (
               <Image
@@ -138,15 +140,14 @@ export function ReaderParagraph({
       </View>
       {commentCount > 0 && paragraph.paragraphId ? (
         <Pressable
-          style={[styles.commentPill, { borderColor: palette.border }]}
+          style={styles.commentBubbleBtn}
           onPress={() => onCommentsPress?.(paragraph)}
           hitSlop={6}
           accessibilityLabel={`${commentCount} comments on this paragraph`}
         >
-          <MessageCircle size={11} color={palette.secondary} />
-          <Text style={[styles.commentCount, { color: palette.secondary }]}>
-            {commentCount}
-          </Text>
+          {({ pressed }) => (
+            <CommentBubbleIcon count={commentCount} active={pressed} />
+          )}
         </Pressable>
       ) : null}
     </View>
@@ -158,14 +159,16 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     marginBottom: 16,
-    gap: 6,
+    gap: 8,
   },
   body: {
     flex: 1,
     gap: 8,
   },
-  rule: {
-    height: 1,
+  sceneBreak: {
+    fontSize: 16,
+    letterSpacing: 6,
+    textAlign: "center",
     marginVertical: 10,
   },
   inlineImage: {
@@ -173,18 +176,7 @@ const styles = StyleSheet.create({
     height: 220,
     marginVertical: 6,
   },
-  commentPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 3,
-    paddingHorizontal: 5,
-    paddingVertical: 3,
+  commentBubbleBtn: {
     marginTop: 2,
-  },
-  commentCount: {
-    fontSize: 10,
-    fontWeight: "500",
   },
 });

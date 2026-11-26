@@ -1,22 +1,22 @@
 import { useCallback } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Tabs, useFocusEffect } from "expo-router";
 import {
-  Home,
-  Library,
-  MessageSquare,
-  Search,
-  User,
-} from "lucide-react-native";
+  NavHomeIcon,
+  NavLibraryIcon,
+  NavProfileIcon,
+  NavSearchIcon,
+  NavUpdatesIcon,
+} from "../../src/components/WattpadIcons";
 import { countUnreadUpdates } from "../../src/db/schema";
 import { useConfigStore } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
 
 /**
- * Classic 2017 Wattpad 5-tab flat bottom bar:
- * Home (House), Library (3 Books), Search (Magnifying Glass),
- * Updates (Speech Bubble + unread dot), Profile (Person).
+ * Authentic 2017 Wattpad 5-tab icon-only flat white bottom navigation bar
+ * (`tab_navigation_bar.xml`): Home, Library (/| |), Search, Updates (with #EF3B3B
+ * count pill), Profile. Active tint #FF8C00, inactive #A59C96.
  */
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
@@ -39,25 +39,24 @@ export default function TabsLayout() {
     }, [setUnreadUpdatesCount]),
   );
 
+  const badgeLabel = unreadUpdates > 99 ? "99+" : String(unreadUpdates);
+
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: TOKENS.colors.brandOrange,
+        tabBarShowLabel: false,
+        tabBarActiveTintColor: TOKENS.colors.brandOrangePressed,
         tabBarInactiveTintColor: TOKENS.colors.textTabInactive,
         tabBarStyle: {
           backgroundColor: TOKENS.colors.bgPrimary,
           borderTopWidth: 1,
           borderTopColor: TOKENS.colors.borderHairline,
           height: TOKENS.layout.bottomTabBarHeight + insets.bottom,
-          paddingTop: 5,
-          paddingBottom: Math.max(insets.bottom, 5),
+          paddingTop: 4,
+          paddingBottom: Math.max(insets.bottom, 4),
           elevation: 0,
           shadowOpacity: 0,
-        },
-        tabBarLabelStyle: {
-          ...TOKENS.typography.tabLabel,
-          marginTop: 1,
         },
       }}
     >
@@ -65,45 +64,41 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: "Home",
-          tabBarIcon: ({ color, focused }) => (
-            <Home size={22} color={color} strokeWidth={focused ? 2.3 : 1.8} />
-          ),
+          tabBarAccessibilityLabel: "Home",
+          tabBarIcon: ({ color }) => <NavHomeIcon size={23} color={color} />,
         }}
       />
       <Tabs.Screen
         name="library"
         options={{
           title: "Library",
-          tabBarIcon: ({ color, focused }) => (
-            <Library
-              size={22}
-              color={color}
-              strokeWidth={focused ? 2.3 : 1.8}
-            />
-          ),
+          tabBarAccessibilityLabel: "Library",
+          tabBarIcon: ({ color }) => <NavLibraryIcon size={22} color={color} />,
         }}
       />
       <Tabs.Screen
         name="search"
         options={{
           title: "Search",
-          tabBarIcon: ({ color, focused }) => (
-            <Search size={22} color={color} strokeWidth={focused ? 2.3 : 1.8} />
-          ),
+          tabBarAccessibilityLabel: "Search",
+          tabBarIcon: ({ color }) => <NavSearchIcon size={21} color={color} />,
         }}
       />
       <Tabs.Screen
         name="updates"
         options={{
           title: "Updates",
-          tabBarIcon: ({ color, focused }) => (
+          tabBarAccessibilityLabel: "Updates",
+          tabBarIcon: ({ color }) => (
             <View style={styles.badgeAnchor}>
-              <MessageSquare
-                size={22}
-                color={color}
-                strokeWidth={focused ? 2.3 : 1.8}
-              />
-              {unreadUpdates > 0 ? <View style={styles.unreadDot} /> : null}
+              <NavUpdatesIcon size={23} color={color} />
+              {unreadUpdates > 0 ? (
+                <View style={styles.unreadPill}>
+                  <Text style={styles.unreadPillText} numberOfLines={1}>
+                    {badgeLabel}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           ),
         }}
@@ -112,9 +107,8 @@ export default function TabsLayout() {
         name="profile"
         options={{
           title: "Profile",
-          tabBarIcon: ({ color, focused }) => (
-            <User size={22} color={color} strokeWidth={focused ? 2.3 : 1.8} />
-          ),
+          tabBarAccessibilityLabel: "Profile",
+          tabBarIcon: ({ color }) => <NavProfileIcon size={22} color={color} />,
         }}
       />
     </Tabs>
@@ -124,18 +118,27 @@ export default function TabsLayout() {
 const styles = StyleSheet.create({
   badgeAnchor: {
     position: "relative",
-    width: 26,
-    height: 24,
+    width: 32,
+    height: 26,
     alignItems: "center",
     justifyContent: "center",
   },
-  unreadDot: {
+  unreadPill: {
     position: "absolute",
-    top: 0,
-    right: 0,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: TOKENS.colors.brandOrange,
+    top: -1,
+    right: -4,
+    minWidth: 15,
+    height: 14,
+    borderRadius: 7,
+    paddingHorizontal: 3,
+    backgroundColor: TOKENS.colors.notificationRed,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  unreadPillText: {
+    color: "#FFFFFF",
+    fontSize: 9,
+    fontWeight: "700",
+    includeFontPadding: false,
   },
 });

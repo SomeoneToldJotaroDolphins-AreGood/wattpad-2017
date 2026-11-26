@@ -37,7 +37,7 @@ import {
   type UnifiedWork,
   type WorkId,
 } from "@wattpad2017/shared";
-import { relayClient } from "../../src/api/client";
+import { apiClient } from "../../src/api/client";
 import { ReaderCommentsSheet } from "../../src/components/ReaderCommentsSheet";
 import { ReaderParagraph } from "../../src/components/ReaderParagraph";
 import { ReaderSettingsSheet } from "../../src/components/ReaderSettingsSheet";
@@ -50,7 +50,6 @@ import {
   setWorkUnreadFlag,
   upsertReadingProgress,
 } from "../../src/db/schema";
-import { useConfigStore } from "../../src/store/useConfigStore";
 import { useReaderStore } from "../../src/store/useReaderStore";
 import { getReaderPalette, TOKENS } from "../../src/theme/tokens";
 import { computeReadingProgress } from "../../src/utils/format";
@@ -77,7 +76,7 @@ function NoteBox({ label, html, palette, fontSize }: NoteBoxProps) {
     <Pressable
       style={[
         styles.noteBox,
-        { backgroundColor: palette.noteBg, borderLeftColor: TOKENS.colors.brandOrange },
+        { backgroundColor: palette.noteBg, borderLeftColor: TOKENS.colors.completedTeal },
       ]}
       onPress={() => setExpanded((v) => !v)}
     >
@@ -123,10 +122,6 @@ export default function ReaderScreen() {
   const setTheme = useReaderStore((s) => s.setTheme);
   const palette = useMemo(() => getReaderPalette(theme, oledNight), [theme, oledNight]);
 
-  const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const relaySecret = useConfigStore((s) => s.relaySecret);
-  const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
-
   const [work, setWork] = useState<UnifiedWork | null>(null);
   const [chapter, setChapter] = useState<UnifiedChapter | null>(null);
   const [loading, setLoading] = useState(true);
@@ -145,6 +140,7 @@ export default function ReaderScreen() {
   const [commentsError, setCommentsError] = useState<string | null>(null);
 
   const [voted, setVoted] = useState(false);
+  const [chapterProgress, setChapterProgress] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [paragraphHeights, setParagraphHeights] = useState<number[]>([]);
@@ -166,7 +162,6 @@ export default function ReaderScreen() {
   const readingModeRef = useRef(readingMode);
   const paragraphHeightsRef = useRef<number[]>([]);
   const commentsAbortRef = useRef<AbortController | null>(null);
-  const isRelayConfiguredRef = useRef(isRelayConfigured);
   const scrollAnchorRef = useRef(0);
   const pendingSyncToPagingRef = useRef(false);
 
@@ -176,7 +171,6 @@ export default function ReaderScreen() {
   pageIndexRef.current = pageIndex;
   readingModeRef.current = readingMode;
   paragraphHeightsRef.current = paragraphHeights;
-  isRelayConfiguredRef.current = isRelayConfigured;
 
   const persistProgress = useCallback(async () => {
     // Snapshot everything synchronously: chapter navigation may swap refs
@@ -240,6 +234,7 @@ export default function ReaderScreen() {
       pendingSyncToPagingRef.current = false;
       scrollOffsetRef.current = 0;
       maxScrollRef.current = 0;
+      setChapterProgress(0);
       setPageIndex(0);
       setMeasurePass(false);
       setHeaderHeight(0);
@@ -258,17 +253,15 @@ export default function ReaderScreen() {
 
       let loaded = cached;
       if (!loaded) {
-        if (!parsed || !isRelayConfiguredRef.current) {
+        if (!parsed) {
           setError(
-            isRelayConfiguredRef.current
-              ? "This chapter is not available offline. Open the story first to load it."
-              : "This chapter is not downloaded. Configure your relay in Settings to read online.",
+            "This chapter is not available offline. Open the story first to load it.",
           );
           setLoading(false);
           return;
         }
         try {
-          loaded = await relayClient.getChapter(
+          loaded = await apiClient.getChapter(
             parsed.source,
             parsed.sourceId,
             chapterId,
@@ -484,10 +477,14 @@ export default function ReaderScreen() {
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
       scrollOffsetRef.current = contentOffset.y;
-      maxScrollRef.current = Math.max(
+      const maxScroll = Math.max(
         0,
         contentSize.height - layoutMeasurement.height,
       );
+      maxScrollRef.current = maxScroll;
+      if (maxScroll > 0) {
+        setChapterProgress(Math.max(0, Math.min(1, contentOffset.y / maxScroll)));
+      }
       // Keep the paging anchor roughly in sync so mode switches land nearby.
       const heights = paragraphHeightsRef.current;
       if (heights.length > 0) {
@@ -544,13 +541,8 @@ export default function ReaderScreen() {
       setCommentsLoading(true);
       setCommentsError(null);
       setComments([]);
-      if (!isRelayConfiguredRef.current) {
-        setCommentsLoading(false);
-        setCommentsError("Comments need a relay connection.");
-        return;
-      }
       try {
-        const result = await relayClient.getComments(
+        const result = await apiClient.getComments(
           currentChapter.source,
           parsedWork.sourceId,
           currentChapter.id,
@@ -813,7 +805,13 @@ export default function ReaderScreen() {
           <View
             style={[
               styles.topBar,
-              { paddingTop: insets.top, backgroundColor: palette.bg, borderBottomColor: palette.border },
+              {
+                paddingTop: insets.top,
+                backgroundColor: palette.bg,
+                borderBottomWidth: theme === "night" ? StyleSheet.hairlineWidth : 2.5,
+                borderBottomColor:
+                  theme === "night" ? palette.border : TOKENS.colors.brandOrange,
+              },
             ]}
           >
             <Pressable onPress={handleBack} hitSlop={8} style={styles.chromeButton}>
@@ -851,43 +849,63 @@ export default function ReaderScreen() {
 
           <View
             style={[
-              styles.bottomBar,
-              { paddingBottom: insets.bottom, backgroundColor: palette.bg, borderTopColor: palette.border },
+              styles.bottomBarWrapper,
+              {
+                paddingBottom: insets.bottom,
+                backgroundColor: palette.bg,
+                borderTopColor: palette.border,
+              },
             ]}
           >
-            <Text style={[styles.partIndicator, { color: palette.secondary }]}>
-              {chapter.source === "ao3" ? "Chapter" : "Part"} {chapter.index + 1} of{" "}
-              {totalParts}
-            </Text>
-            <View style={styles.bottomActions}>
-              <Pressable
-                onPress={handleVote}
-                hitSlop={8}
-                style={styles.chromeButton}
-                accessibilityLabel={voted ? "Remove vote" : "Vote"}
-              >
-                <Star
-                  size={20}
-                  color={voted ? TOKENS.colors.brandOrange : palette.secondary}
-                  fill={voted ? TOKENS.colors.brandOrange : "transparent"}
-                />
-              </Pressable>
-              <Pressable
-                onPress={() => void openComments()}
-                hitSlop={8}
-                style={styles.chromeButton}
-                accessibilityLabel="Comments"
-              >
-                <MessageCircle size={20} color={palette.secondary} />
-              </Pressable>
-              <Pressable
-                onPress={cycleTheme}
-                hitSlop={8}
-                style={styles.chromeButton}
-                accessibilityLabel="Toggle reading theme"
-              >
-                <Sun size={20} color={palette.secondary} />
-              </Pressable>
+            <View style={styles.readerProgressTrack}>
+              <View
+                style={[
+                  styles.readerProgressFill,
+                  {
+                    width: `${Math.round(
+                      (readingMode === "paging" && pages.length > 0
+                        ? (safePageIndex + 1) / pages.length
+                        : chapterProgress) * 100,
+                    )}%`,
+                  },
+                ]}
+              />
+            </View>
+            <View style={styles.bottomBar}>
+              <Text style={[styles.partIndicator, { color: palette.secondary }]}>
+                {chapter.source === "ao3" ? "Chapter" : "Part"} {chapter.index + 1} of{" "}
+                {totalParts}
+              </Text>
+              <View style={styles.bottomActions}>
+                <Pressable
+                  onPress={handleVote}
+                  hitSlop={8}
+                  style={styles.chromeButton}
+                  accessibilityLabel={voted ? "Remove vote" : "Vote"}
+                >
+                  <Star
+                    size={20}
+                    color={voted ? TOKENS.colors.brandOrange : palette.secondary}
+                    fill={voted ? TOKENS.colors.brandOrange : "transparent"}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() => void openComments()}
+                  hitSlop={8}
+                  style={styles.chromeButton}
+                  accessibilityLabel="Comments"
+                >
+                  <MessageCircle size={20} color={palette.secondary} />
+                </Pressable>
+                <Pressable
+                  onPress={cycleTheme}
+                  hitSlop={8}
+                  style={styles.chromeButton}
+                  accessibilityLabel="Toggle reading theme"
+                >
+                  <Sun size={20} color={palette.secondary} />
+                </Pressable>
+              </View>
             </View>
           </View>
         </View>
@@ -1155,13 +1173,25 @@ const styles = StyleSheet.create({
   chromeSpacer: {
     flex: 1,
   },
+  bottomBarWrapper: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  readerProgressTrack: {
+    height: 3,
+    width: "100%",
+    backgroundColor: TOKENS.colors.progressTrackLight,
+    overflow: "hidden",
+  },
+  readerProgressFill: {
+    height: "100%",
+    backgroundColor: TOKENS.colors.completedTeal,
+  },
   bottomBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     minHeight: 48,
     paddingHorizontal: 16,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
   partIndicator: {
     fontSize: 12,

@@ -5,8 +5,6 @@ export type LibraryViewMode = "grid" | "list";
 export type LibrarySort = "lastRead" | "title" | "author" | "unread";
 
 const KEYS = {
-  relayBaseUrl: "wattpad2017_relay_base_url",
-  relaySecret: "wattpad2017_relay_secret",
   ao3Cookie: "wattpad2017_ao3_cookie",
   displayName: "wattpad2017_display_name",
   pinnedFandoms: "wattpad2017_pinned_fandoms",
@@ -58,8 +56,6 @@ async function safeSetSecure(key: string, value: string): Promise<void> {
 }
 
 export interface ConfigState {
-  relayBaseUrl: string;
-  relaySecret: string;
   ao3Cookie: string;
   displayName: string;
   pinnedFandoms: string[];
@@ -70,7 +66,6 @@ export interface ConfigState {
   hydrated: boolean;
 
   hydrate: () => Promise<void>;
-  setRelayConfig: (baseUrl: string, secret: string) => Promise<void>;
   setAo3Cookie: (cookie: string) => Promise<void>;
   setDisplayName: (name: string) => Promise<void>;
   addPinnedFandom: (fandom: string) => Promise<void>;
@@ -81,8 +76,6 @@ export interface ConfigState {
 }
 
 export const useConfigStore = create<ConfigState>((set, get) => ({
-  relayBaseUrl: "",
-  relaySecret: "",
   ao3Cookie: "",
   displayName: "Reader",
   pinnedFandoms: DEFAULT_PINNED_FANDOMS,
@@ -93,39 +86,20 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   hydrated: false,
 
   hydrate: async () => {
-    const [relayBaseUrl, relaySecret, ao3Cookie, displayName, pinnedRaw] =
-      await Promise.all([
-        safeGetSecure(KEYS.relayBaseUrl),
-        safeGetSecure(KEYS.relaySecret),
-        safeGetSecure(KEYS.ao3Cookie),
-        safeGetSecure(KEYS.displayName),
-        safeGetSecure(KEYS.pinnedFandoms),
-      ]);
+    const [ao3Cookie, displayName, pinnedRaw] = await Promise.all([
+      safeGetSecure(KEYS.ao3Cookie),
+      safeGetSecure(KEYS.displayName),
+      safeGetSecure(KEYS.pinnedFandoms),
+    ]);
 
     const parsedFandoms = parseStringArray(pinnedRaw);
 
     set((state) => ({
-      relayBaseUrl,
-      relaySecret,
       ao3Cookie,
       displayName: displayName || "Reader",
       pinnedFandoms: parsedFandoms ?? DEFAULT_PINNED_FANDOMS,
       configVersion: state.configVersion + 1,
       hydrated: true,
-    }));
-  },
-
-  setRelayConfig: async (baseUrl: string, secret: string) => {
-    const cleanUrl = baseUrl.trim().replace(/\/+$/, "");
-    const cleanSecret = secret.trim();
-    await Promise.all([
-      safeSetSecure(KEYS.relayBaseUrl, cleanUrl),
-      safeSetSecure(KEYS.relaySecret, cleanSecret),
-    ]);
-    set((state) => ({
-      relayBaseUrl: cleanUrl,
-      relaySecret: cleanSecret,
-      configVersion: state.configVersion + 1,
     }));
   },
 

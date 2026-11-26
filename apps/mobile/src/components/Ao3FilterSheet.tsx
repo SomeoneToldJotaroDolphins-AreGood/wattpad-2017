@@ -416,8 +416,8 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgPrimary,
   },
   optionChipActive: {
-    borderColor: TOKENS.colors.brandOrange,
-    backgroundColor: "#FFF2EC",
+    borderColor: TOKENS.colors.completedTeal,
+    backgroundColor: "#E8F8F8",
   },
   optionText: {
     fontSize: 12,
@@ -425,7 +425,7 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.textSecondary,
   },
   optionTextActive: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.tealDark,
     fontWeight: "600",
   },
   checkRow: {
@@ -445,8 +445,8 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgPrimary,
   },
   checkboxOn: {
-    backgroundColor: TOKENS.colors.brandOrange,
-    borderColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
+    borderColor: TOKENS.colors.completedTeal,
   },
   checkLabel: {
     fontSize: 14,

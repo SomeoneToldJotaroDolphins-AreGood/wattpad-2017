@@ -1,6 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
 import type { UnifiedWork, WorkId } from "@wattpad2017/shared";
-import { relayClient } from "../api/client";
+import { apiClient } from "../api/client";
 import {
   createSerialQueue,
   defaultSleep,
@@ -29,7 +29,7 @@ async function downloadCoverToDisk(
   signal?: AbortSignal,
 ): Promise<string | null> {
   if (!coverUrl) return null;
-  const media = relayClient.getMediaRequest(coverUrl);
+  const media = apiClient.getMediaRequest(coverUrl);
   if (!media) return null;
   if (media.uri.startsWith("file://")) return media.uri;
 
@@ -60,7 +60,7 @@ const defaultDeps: DownloadDeps = {
   upsertWork: (work) => upsertWork(work),
   getDownloadedChapterIds,
   fetchChapter: (source, workSourceId, chapterId, signal) =>
-    relayClient.getChapter(source, workSourceId, chapterId, signal),
+    apiClient.getChapter(source, workSourceId, chapterId, signal),
   saveChapter,
   downloadCover: downloadCoverToDisk,
   setWorkLocalCoverUri,

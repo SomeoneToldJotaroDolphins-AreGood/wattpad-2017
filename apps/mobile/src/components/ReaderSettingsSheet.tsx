@@ -26,7 +26,7 @@ export interface ReaderSettingsSheetProps {
 const THEME_SWATCHES: { key: ReaderThemeKey; label: string; bg: string; text: string }[] = [
   { key: "light", label: "WHITE", bg: TOKENS.colors.readerLightBg, text: TOKENS.colors.readerLightText },
   { key: "sepia", label: "SEPIA", bg: TOKENS.colors.readerSepiaBg, text: TOKENS.colors.readerSepiaText },
-  { key: "night", label: "NIGHT", bg: TOKENS.colors.readerNightBg, text: TOKENS.colors.readerNightText },
+  { key: "night", label: "NIGHT", bg: TOKENS.colors.readerOledBg, text: TOKENS.colors.readerNightText },
 ];
 
 const FONT_OPTIONS: { key: ReaderFontKey; label: string }[] = [
@@ -86,7 +86,7 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
                     key={swatch.key}
                     style={[
                       styles.swatch,
-                      { backgroundColor: swatch.bg, borderColor: active ? TOKENS.colors.brandOrange : TOKENS.colors.borderButton },
+                      { backgroundColor: swatch.bg, borderColor: active ? TOKENS.colors.completedTeal : TOKENS.colors.borderButton },
                       active && styles.swatchActive,
                     ]}
                     onPress={() => setTheme(swatch.key)}
@@ -236,19 +236,20 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   sheet: {
-    backgroundColor: TOKENS.colors.bgPrimary,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: TOKENS.colors.borderHairline,
+    backgroundColor: TOKENS.colors.bgChip,
+    borderTopWidth: 1,
+    borderTopColor: "#DDDDDD",
     maxHeight: "78%",
   },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    backgroundColor: TOKENS.colors.bgPrimary,
     paddingHorizontal: 16,
     paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: TOKENS.colors.borderHairline,
+    borderBottomWidth: 1,
+    borderBottomColor: "#DDDDDD",
   },
   title: {
     fontSize: 16,
@@ -260,7 +261,7 @@ const styles = StyleSheet.create({
   },
   sectionLabel: {
     ...TOKENS.typography.subTabLabel,
-    color: TOKENS.colors.textSecondary,
+    color: TOKENS.colors.readerLightSecondary,
     marginTop: 18,
     marginBottom: 10,
   },
@@ -296,17 +297,18 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderButton,
+    backgroundColor: TOKENS.colors.bgPrimary,
     alignItems: "center",
     justifyContent: "center",
   },
   checkboxActive: {
-    borderColor: TOKENS.colors.brandOrange,
+    borderColor: TOKENS.colors.completedTeal,
   },
   checkboxDot: {
     width: 8,
     height: 8,
     borderRadius: 2,
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
   toggleLabel: {
     fontSize: 13,
@@ -326,17 +328,17 @@ const styles = StyleSheet.create({
     backgroundColor: TOKENS.colors.bgPrimary,
   },
   optionChipActive: {
-    borderColor: TOKENS.colors.brandOrange,
-    backgroundColor: "#FFF3EE",
+    borderColor: TOKENS.colors.completedTeal,
+    backgroundColor: "#E8F8F8",
   },
   optionChipLabel: {
     fontSize: 12,
     fontWeight: "600",
-    color: TOKENS.colors.textPrimary,
+    color: TOKENS.colors.readerLightSecondary,
     letterSpacing: 0.3,
   },
   optionChipLabelActive: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.tealDark,
   },
   sizeRow: {
     flexDirection: "row",
@@ -351,6 +353,7 @@ const styles = StyleSheet.create({
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderButton,
+    backgroundColor: TOKENS.colors.bgPrimary,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -403,6 +406,7 @@ const styles = StyleSheet.create({
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderButton,
+    backgroundColor: TOKENS.colors.bgPrimary,
     alignItems: "center",
   },
 });

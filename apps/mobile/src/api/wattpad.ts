@@ -1,7 +1,7 @@
 import {
   isSponsoredItem,
   makeWorkId,
-  rewriteMediaUrl,
+  sanitizeMediaUrl,
   splitIntoParagraphs,
   stripHtmlToText,
   type ChapterStub,
@@ -12,36 +12,36 @@ import {
   type UnifiedComment,
   type UnifiedWork,
   type WorkStatus,
-} from '@wattpad2017/shared';
-import { UpstreamHttpError } from '../utils/errors.js';
-import type { FetchLike } from '../utils/rateLimiter.js';
+} from "@wattpad2017/shared";
+import { parseRetryAfterHeaderSeconds, UpstreamError } from "./errors";
+import type { FetchLike } from "./rateLimiter";
 
 const WATTPAD_USER_AGENT =
-  'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+  "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
 const STORY_FIELDS = [
-  'id',
-  'title',
-  'createDate',
-  'modifyDate',
-  'voteCount',
-  'readCount',
-  'commentCount',
-  'language(name)',
-  'user(name,username,avatar)',
-  'description',
-  'cover',
-  'completed',
-  'tags',
-  'mature',
-  'rating',
-  'isPaywalled',
-  'paid',
-  'sponsored',
-  'promoted',
-  'numParts',
-  'parts(id,title,wordCount,createDate,modifyDate,commentCount,isPaywalled,paid)',
-].join(',');
+  "id",
+  "title",
+  "createDate",
+  "modifyDate",
+  "voteCount",
+  "readCount",
+  "commentCount",
+  "language(name)",
+  "user(name,username,avatar)",
+  "description",
+  "cover",
+  "completed",
+  "tags",
+  "mature",
+  "rating",
+  "isPaywalled",
+  "paid",
+  "sponsored",
+  "promoted",
+  "numParts",
+  "parts(id,title,wordCount,createDate,modifyDate,commentCount,isPaywalled,paid)",
+].join(",");
 
 const MAX_STORYTEXT_PAGES = 50;
 
@@ -104,23 +104,23 @@ interface RawWattpadComment {
   replyCount?: unknown;
 }
 
-function asString(value: unknown, fallback = ''): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+function asString(value: unknown, fallback = ""): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return fallback;
 }
 
 function asNumber(value: unknown, fallback = 0): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = Number(value.replace(/,/g, '').trim());
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number(value.replace(/,/g, "").trim());
     if (Number.isFinite(parsed)) return parsed;
   }
   return fallback;
 }
 
 function asBool(value: unknown): boolean {
-  return value === true || value === 'true' || value === 1;
+  return value === true || value === "true" || value === 1;
 }
 
 function asStringArray(value: unknown): string[] {
@@ -131,12 +131,12 @@ function asStringArray(value: unknown): string[] {
 }
 
 function extractLanguage(value: unknown): string {
-  if (typeof value === 'string' && value.trim()) return value.trim();
-  if (value && typeof value === 'object' && 'name' in value) {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (value && typeof value === "object" && "name" in value) {
     const name = asString((value as { name?: unknown }).name).trim();
     if (name) return name;
   }
-  return 'English';
+  return "English";
 }
 
 function isRawSponsored(raw: RawWattpadStory): boolean {
@@ -150,7 +150,15 @@ function isRawSponsored(raw: RawWattpadStory): boolean {
   });
 }
 
-function normalizeWork(raw: RawWattpadStory, mediaProxyBase: string): UnifiedWork | null {
+async function safeCancelBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel?.();
+  } catch {
+    // React Native fetch Response bodies may not support Web Streams cancel().
+  }
+}
+
+function normalizeWork(raw: RawWattpadStory): UnifiedWork | null {
   if (isRawSponsored(raw)) return null;
 
   const sourceId = asString(raw.id).trim();
@@ -176,31 +184,33 @@ function normalizeWork(raw: RawWattpadStory, mediaProxyBase: string): UnifiedWor
   });
 
   const user = raw.user ?? {};
-  const authorName = asString(user.name || user.username, 'Unknown');
-  const authorId = asString(user.username || user.name, 'unknown');
-  const avatarUrl = rewriteMediaUrl(asString(user.avatar) || null, mediaProxyBase) ?? undefined;
-  const coverUrl = rewriteMediaUrl(asString(raw.cover) || null, mediaProxyBase);
+  const authorName = asString(user.name || user.username, "Unknown");
+  const authorId = asString(user.username || user.name, "unknown");
+  const avatarUrl = sanitizeMediaUrl(asString(user.avatar) || null) ?? undefined;
+  const coverUrl = sanitizeMediaUrl(asString(raw.cover) || null);
 
   const status: WorkStatus =
-    typeof raw.completed === 'boolean'
+    typeof raw.completed === "boolean"
       ? raw.completed
-        ? 'completed'
-        : 'ongoing'
-      : 'unknown';
+        ? "completed"
+        : "ongoing"
+      : "unknown";
 
   const partsCount = chapters.length > 0 ? chapters.length : asNumber(raw.numParts, 0);
   const totalWordCount = chapters.reduce((sum, ch) => sum + (ch.wordCount ?? 0), 0);
 
   const work: UnifiedWork = {
-    id: makeWorkId('wattpad', sourceId),
-    source: 'wattpad',
+    id: makeWorkId("wattpad", sourceId),
+    source: "wattpad",
     sourceId,
-    title: asString(raw.title, 'Untitled'),
-    author: avatarUrl ? { name: authorName, id: authorId, avatarUrl } : { name: authorName, id: authorId },
+    title: asString(raw.title, "Untitled"),
+    author: avatarUrl
+      ? { name: authorName, id: authorId, avatarUrl }
+      : { name: authorName, id: authorId },
     coverUrl,
     summary: stripHtmlToText(asString(raw.description)),
     status,
-    rating: asBool(raw.mature) ? 'Mature' : 'General',
+    rating: asBool(raw.mature) ? "Mature" : "General",
     language: extractLanguage(raw.language),
     stats: {
       reads: asNumber(raw.readCount, 0),
@@ -233,31 +243,36 @@ export class WattpadAdapter {
     this.fetchFn = options.fetchFn ?? fetch;
   }
 
-  private async fetchJson<T>(url: string): Promise<T> {
+  private async fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     const response = await this.fetchFn(url, {
       headers: {
-        'User-Agent': WATTPAD_USER_AGENT,
-        Accept: 'application/json',
+        "User-Agent": WATTPAD_USER_AGENT,
+        Accept: "application/json",
       },
+      signal,
     });
 
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new UpstreamHttpError(
+      const retryAfter = parseRetryAfterHeaderSeconds(
+        response.headers.get("retry-after"),
+      );
+      await safeCancelBody(response);
+      throw new UpstreamError(
         `Wattpad upstream error (${response.status})`,
         response.status,
+        retryAfter,
       );
     }
 
     return (await response.json()) as T;
   }
 
-  async getWork(storyId: string, mediaProxyBase: string): Promise<UnifiedWork> {
+  async getWork(storyId: string, signal?: AbortSignal): Promise<UnifiedWork> {
     const url = `https://www.wattpad.com/api/v3/stories/${encodeURIComponent(storyId)}?fields=${encodeURIComponent(STORY_FIELDS)}`;
-    const raw = await this.fetchJson<RawWattpadStory>(url);
-    const work = normalizeWork(raw, mediaProxyBase);
+    const raw = await this.fetchJson<RawWattpadStory>(url, signal);
+    const work = normalizeWork(raw);
     if (!work) {
-      throw new UpstreamHttpError('Wattpad story unavailable', 404);
+      throw new UpstreamError("Wattpad story unavailable", 404);
     }
     return work;
   }
@@ -265,13 +280,16 @@ export class WattpadAdapter {
   async getChapter(
     workId: string,
     chapterId: string,
-    mediaProxyBase: string,
+    signal?: AbortSignal,
   ): Promise<UnifiedChapter> {
     // Load story metadata so we have chapter title, index, prev/next pointers, and paid status.
     let work: UnifiedWork | null = null;
     try {
-      work = await this.getWork(workId, mediaProxyBase);
-    } catch {
+      work = await this.getWork(workId, signal);
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
       // Proceed with direct part text fetch even if metadata lookup fails.
     }
 
@@ -290,8 +308,8 @@ export class WattpadAdapter {
     if (stub?.isLocked) {
       return {
         id: chapterId,
-        workId: makeWorkId('wattpad', workId),
-        source: 'wattpad',
+        workId: makeWorkId("wattpad", workId),
+        source: "wattpad",
         title: stub.title,
         index: chapterIndex,
         paragraphs: [],
@@ -304,23 +322,24 @@ export class WattpadAdapter {
     }
 
     const htmlPages: string[] = [];
-    let previousPageText = '';
+    let previousPageText = "";
 
     for (let page = 0; page < MAX_STORYTEXT_PAGES; page++) {
       const textUrl = `https://www.wattpad.com/apiv2/?m=storytext&id=${encodeURIComponent(chapterId)}&page=${page}`;
       const response = await this.fetchFn(textUrl, {
         headers: {
-          'User-Agent': WATTPAD_USER_AGENT,
-          Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+          "User-Agent": WATTPAD_USER_AGENT,
+          Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
         },
+        signal,
       });
 
       if (response.status === 402 || response.status === 403) {
-        await response.body?.cancel().catch(() => undefined);
+        await safeCancelBody(response);
         return {
           id: chapterId,
-          workId: makeWorkId('wattpad', workId),
-          source: 'wattpad',
+          workId: makeWorkId("wattpad", workId),
+          source: "wattpad",
           title: stub?.title ?? `Part ${chapterIndex + 1}`,
           index: chapterIndex,
           paragraphs: [],
@@ -331,15 +350,19 @@ export class WattpadAdapter {
       }
 
       if (response.status === 404 && page > 0) {
-        await response.body?.cancel().catch(() => undefined);
+        await safeCancelBody(response);
         break;
       }
 
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new UpstreamHttpError(
+        const retryAfter = parseRetryAfterHeaderSeconds(
+          response.headers.get("retry-after"),
+        );
+        await safeCancelBody(response);
+        throw new UpstreamError(
           `Wattpad chapter text error (${response.status})`,
           response.status,
+          retryAfter,
         );
       }
 
@@ -347,7 +370,7 @@ export class WattpadAdapter {
       if (!rawBody) break;
 
       let pageHtml = rawBody;
-      if (rawBody.startsWith('{')) {
+      if (rawBody.startsWith("{")) {
         try {
           const parsed = JSON.parse(rawBody) as { text?: unknown };
           pageHtml = asString(parsed.text).trim();
@@ -373,13 +396,13 @@ export class WattpadAdapter {
       previousPageText = pageHtml;
     }
 
-    const combinedHtml = htmlPages.join('\n');
-    const paragraphs = splitIntoParagraphs(combinedHtml, { mediaProxyBase });
+    const combinedHtml = htmlPages.join("\n");
+    const paragraphs = splitIntoParagraphs(combinedHtml);
 
     return {
       id: chapterId,
-      workId: makeWorkId('wattpad', workId),
-      source: 'wattpad',
+      workId: makeWorkId("wattpad", workId),
+      source: "wattpad",
       title: stub?.title ?? `Part ${chapterIndex + 1}`,
       index: chapterIndex,
       paragraphs,
@@ -390,7 +413,7 @@ export class WattpadAdapter {
     };
   }
 
-  async search(query: SearchQuery, mediaProxyBase: string): Promise<SearchResult> {
+  async search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> {
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 40);
     const page = Math.max(query.page ?? 1, 1);
     const offset = (page - 1) * limit;
@@ -402,39 +425,39 @@ export class WattpadAdapter {
     });
 
     if (query.q?.trim()) {
-      params.set('query', query.q.trim());
+      params.set("query", query.q.trim());
     }
     if (query.tag?.trim()) {
-      params.set('tag', query.tag.trim());
+      params.set("tag", query.tag.trim());
     }
 
     switch (query.sort) {
-      case 'new':
-      case 'updated':
-        params.set('filter', 'new');
+      case "new":
+      case "updated":
+        params.set("filter", "new");
         break;
-      case 'votes':
-        params.set('filter', 'hot');
-        params.set('order', 'votes');
+      case "votes":
+        params.set("filter", "hot");
+        params.set("order", "votes");
         break;
-      case 'reads':
-        params.set('filter', 'hot');
-        params.set('order', 'reads');
+      case "reads":
+        params.set("filter", "hot");
+        params.set("order", "reads");
         break;
-      case 'hot':
+      case "hot":
       default:
-        params.set('filter', 'hot');
+        params.set("filter", "hot");
         break;
     }
 
     const url = `https://api.wattpad.com/v4/stories?${params.toString()}`;
-    const data = await this.fetchJson<RawWattpadSearchResponse>(url);
+    const data = await this.fetchJson<RawWattpadSearchResponse>(url, signal);
     const rawStories = Array.isArray(data.stories)
       ? (data.stories as RawWattpadStory[])
       : [];
 
     const items = rawStories
-      .map((story) => normalizeWork(story, mediaProxyBase))
+      .map((story) => normalizeWork(story))
       .filter((work): work is UnifiedWork => work !== null);
 
     const hasMore = Boolean(asString(data.nextUrl)) || rawStories.length >= limit;
@@ -448,29 +471,29 @@ export class WattpadAdapter {
     };
   }
 
-  async discover(mediaProxyBase: string): Promise<DiscoverResponse> {
+  async discover(signal?: AbortSignal): Promise<DiscoverResponse> {
     const hotResult = await this.search(
-      { source: 'wattpad', sort: 'hot', limit: 20, page: 1 },
-      mediaProxyBase,
+      { source: "wattpad", sort: "hot", limit: 20, page: 1 },
+      signal,
     );
 
     const featured = hotResult.items.slice(0, 5);
-    const completed = hotResult.items.filter((item) => item.status === 'completed');
+    const completed = hotResult.items.filter((item) => item.status === "completed");
 
     const shelves = [
       {
-        id: 'wp-hot',
-        title: 'Hot on Wattpad',
-        source: 'wattpad' as const,
+        id: "wp-hot",
+        title: "Hot on Wattpad",
+        source: "wattpad" as const,
         items: hotResult.items,
       },
     ];
 
     if (completed.length > 0) {
       shelves.push({
-        id: 'wp-completed',
-        title: 'Completed on Wattpad',
-        source: 'wattpad' as const,
+        id: "wp-completed",
+        title: "Completed on Wattpad",
+        source: "wattpad" as const,
         items: completed,
       });
     }
@@ -481,8 +504,8 @@ export class WattpadAdapter {
   async getComments(
     _workId: string,
     chapterId: string,
-    mediaProxyBase: string,
     paragraphId?: string,
+    signal?: AbortSignal,
   ): Promise<UnifiedComment[]> {
     const url = paragraphId
       ? `https://www.wattpad.com/v5/comments/namespaces/parts/resources/${encodeURIComponent(chapterId)}/comments?paragraphId=${encodeURIComponent(paragraphId)}&limit=30`
@@ -491,13 +514,14 @@ export class WattpadAdapter {
     try {
       const response = await this.fetchFn(url, {
         headers: {
-          'User-Agent': WATTPAD_USER_AGENT,
-          Accept: 'application/json',
+          "User-Agent": WATTPAD_USER_AGENT,
+          Accept: "application/json",
         },
+        signal,
       });
 
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        await safeCancelBody(response);
         return [];
       }
 
@@ -513,14 +537,14 @@ export class WattpadAdapter {
           if (!id || !body) return null;
 
           const user = comment.user ?? {};
-          const authorName = asString(user.name || user.username, 'Reader');
-          const authorId = asString(user.username || user.name, 'reader');
+          const authorName = asString(user.name || user.username, "Reader");
+          const authorId = asString(user.username || user.name, "reader");
           const avatarUrl =
-            rewriteMediaUrl(asString(user.avatar) || null, mediaProxyBase) ?? undefined;
+            sanitizeMediaUrl(asString(user.avatar) || null) ?? undefined;
 
           return {
             id,
-            source: 'wattpad',
+            source: "wattpad",
             author: avatarUrl
               ? { name: authorName, id: authorId, avatarUrl }
               : { name: authorName, id: authorId },
@@ -536,7 +560,10 @@ export class WattpadAdapter {
           };
         })
         .filter((item): item is UnifiedComment => item !== null);
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
       return [];
     }
   }

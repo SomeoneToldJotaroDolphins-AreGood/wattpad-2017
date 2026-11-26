@@ -5,6 +5,7 @@ import {
   parseWorkId,
   rewriteMediaUrl,
   sanitizeHtml,
+  sanitizeMediaUrl,
   splitIntoParagraphs,
   stripHtmlToText,
 } from '../index.js';
@@ -136,7 +137,7 @@ describe('Security, XSS, and malformed HTML resilience', () => {
     expect(paragraphs).toHaveLength(2);
     expect(paragraphs[0]?.html).toBe('Safe <em>text</em>');
     expect(paragraphs[1]?.html).toBe(
-      '<img src="/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fok.png" alt="a &gt; b" />',
+      '<img src="https://img.wattpad.com/ok.png" alt="a &gt; b" />',
     );
   });
 
@@ -172,16 +173,23 @@ describe('Security, XSS, and malformed HTML resilience', () => {
 });
 
 describe('Media URL rewriting, sponsored filter, and WorkId helpers', () => {
-  it('rewrites valid upstream image URLs and rejects unsafe schemes', () => {
+  it('outputs direct sanitized image URLs by default, unwraps legacy proxy URLs, and rejects unsafe schemes', () => {
     expect(rewriteMediaUrl('https://img.wattpad.com/cover/123.jpg')).toBe(
-      '/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2F123.jpg',
+      'https://img.wattpad.com/cover/123.jpg',
     );
+    expect(sanitizeMediaUrl('//img.wattpad.com/cover/123.jpg')).toBe(
+      'https://img.wattpad.com/cover/123.jpg',
+    );
+    expect(sanitizeMediaUrl('/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg')).toBe(
+      'https://img.wattpad.com/a.jpg',
+    );
+    expect(
+      sanitizeMediaUrl(
+        'https://old-relay.example/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fb.jpg',
+      ),
+    ).toBe('https://img.wattpad.com/b.jpg');
     expect(rewriteMediaUrl('//media.archiveofourown.org/pic.png', 'https://r.app/api/media/')).toBe(
       'https://r.app/api/media?url=https%3A%2F%2Fmedia.archiveofourown.org%2Fpic.png',
-    );
-    // Avoids double-wrapping while honoring custom mediaProxyBase.
-    expect(rewriteMediaUrl('/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg')).toBe(
-      '/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg',
     );
     expect(
       rewriteMediaUrl(
@@ -189,6 +197,7 @@ describe('Media URL rewriting, sponsored filter, and WorkId helpers', () => {
         'https://r.app/api/media',
       ),
     ).toBe('https://r.app/api/media?url=https%3A%2F%2Fimg.wattpad.com%2Fa.jpg');
+    expect(sanitizeMediaUrl('java\tscript:alert(1)')).toBeNull();
     expect(rewriteMediaUrl('javascript:alert(1)')).toBeNull();
     expect(rewriteMediaUrl('data:image/png;base64,abc')).toBeNull();
     expect(rewriteMediaUrl('')).toBeNull();

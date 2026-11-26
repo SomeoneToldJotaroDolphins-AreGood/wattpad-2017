@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { Check } from "lucide-react-native";
 import type { UnifiedWork } from "@wattpad2017/shared";
-import { relayClient } from "../api/client";
+import { apiClient } from "../api/client";
 import { useConfigStore } from "../store/useConfigStore";
 import { TOKENS } from "../theme/tokens";
 import { getAo3CoverPalette } from "../utils/format";
@@ -19,9 +19,11 @@ import { getAo3CoverPalette } from "../utils/format";
 export interface BookCoverCardProps {
   work: UnifiedWork;
   localCoverUri?: string | null;
-  /** Reading progress 0..1. When > 0 (or showEmptyTrack), renders the 3px flush bottom bar. */
+  /** Reading progress 0..1. When > 0 (or showProgressBar), renders the #00B2B2 bar. */
   progress?: number;
   showProgressBar?: boolean;
+  /** 2017 default places the teal progress bar directly below the cover. */
+  progressPlacement?: "below" | "overlay";
   isDownloaded?: boolean;
   hasUnreadUpdate?: boolean;
   /** Compact mode trims generated cover font sizes for small 40x62 / 56x88 list thumbnails. */
@@ -121,7 +123,7 @@ function GeneratedCoverCard({
 
 /**
  * 2017 Wattpad 2:3 book cover card (aspectRatio 0.64, 2px radius).
- * Supports local cached covers, relay-proxied Wattpad covers (with X-Relay-Secret),
+ * Supports local cached covers, direct sanitized Wattpad covers,
  * deterministic AO3 GeneratedCoverCard, flush 3px #FF500A progress bar,
  * offline checkmark badge, and unread chapter dot.
  */
@@ -130,6 +132,7 @@ export function BookCoverCard({
   localCoverUri,
   progress = 0,
   showProgressBar = false,
+  progressPlacement = "below",
   isDownloaded = false,
   hasUnreadUpdate = false,
   compact = false,
@@ -155,7 +158,7 @@ export function BookCoverCard({
       };
     }
     if (work.coverUrl && !remoteError) {
-      const req = relayClient.getMediaRequest(work.coverUrl);
+      const req = apiClient.getMediaRequest(work.coverUrl);
       if (req) {
         return {
           kind: "remote" as const,
@@ -171,60 +174,69 @@ export function BookCoverCard({
 
   const clampedProgress = Math.max(0, Math.min(1, progress));
   const shouldRenderBar = showProgressBar || clampedProgress > 0;
+  const renderOverlayBar = shouldRenderBar && progressPlacement === "overlay";
+  const renderBelowBar = shouldRenderBar && progressPlacement === "below";
 
   const content = (
-    <View
-      style={[
-        styles.frame,
-        width !== undefined ? { width } : styles.fullWidth,
-        style,
-      ]}
-    >
-      {activeImage ? (
-        <Image
-          source={activeImage.source}
-          style={styles.coverImage}
-          resizeMode="cover"
-          onError={() => {
-            if (activeImage.kind === "local") {
-              setLocalError(true);
-            } else {
-              setRemoteError(true);
-            }
-          }}
-        />
-      ) : (
-        <GeneratedCoverCard work={work} compact={compact} />
-      )}
+    <View style={[width !== undefined ? { width } : styles.fullWidth, style]}>
+      <View style={styles.frame}>
+        {activeImage ? (
+          <Image
+            source={activeImage.source}
+            style={styles.coverImage}
+            resizeMode="cover"
+            onError={() => {
+              if (activeImage.kind === "local") {
+                setLocalError(true);
+              } else {
+                setRemoteError(true);
+              }
+            }}
+          />
+        ) : (
+          <GeneratedCoverCard work={work} compact={compact} />
+        )}
 
-      {/* Subtle AO3 corner badge (16px tall, #990000) */}
-      {work.source === "ao3" ? (
-        <View style={[styles.ao3Pill, compact && styles.ao3PillCompact]}>
-          <Text style={[styles.ao3PillText, compact && styles.ao3PillTextCompact]}>
-            AO3
-          </Text>
-        </View>
-      ) : null}
+        {/* Subtle AO3 corner badge (16px tall, #990000) */}
+        {work.source === "ao3" ? (
+          <View style={[styles.ao3Pill, compact && styles.ao3PillCompact]}>
+            <Text style={[styles.ao3PillText, compact && styles.ao3PillTextCompact]}>
+              AO3
+            </Text>
+          </View>
+        ) : null}
 
-      {/* Top-left 8px orange dot when Updates detects unread chapters */}
-      {hasUnreadUpdate ? <View style={styles.unreadDot} /> : null}
+        {/* Top-left 8px red notification dot when Updates detects unread chapters */}
+        {hasUnreadUpdate ? <View style={styles.unreadDot} /> : null}
 
-      {/* Crisp 16px circular offline checkmark above progress bar */}
-      {isDownloaded ? (
-        <View
-          style={[
-            styles.offlineBadge,
-            shouldRenderBar ? styles.offlineBadgeWithBar : undefined,
-          ]}
-          accessibilityLabel="Downloaded offline"
-        >
-          <Check size={10} color="#FFFFFF" strokeWidth={3} />
-        </View>
-      ) : null}
+        {/* Crisp 16px circular offline checkmark */}
+        {isDownloaded ? (
+          <View
+            style={[
+              styles.offlineBadge,
+              renderOverlayBar ? styles.offlineBadgeWithBar : undefined,
+            ]}
+            accessibilityLabel="Downloaded offline"
+          >
+            <Check size={10} color="#FFFFFF" strokeWidth={3} />
+          </View>
+        ) : null}
 
-      {/* Flush 3px 2017 orange reading progress bar along bottom edge */}
-      {shouldRenderBar ? (
-        <View style={styles.progressTrack}>
+        {renderOverlayBar ? (
+          <View style={styles.progressTrackOverlay}>
+            <View
+              style={[
+                styles.progressFill,
+                { width: `${Math.round(clampedProgress * 100)}%` },
+              ]}
+            />
+          </View>
+        ) : null}
+      </View>
+
+      {/* Authentic 2017 below-cover #00B2B2 teal reading progress bar */}
+      {renderBelowBar ? (
+        <View style={styles.progressTrackBelow}>
           <View
             style={[
               styles.progressFill,
@@ -257,17 +269,13 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   frame: {
+    width: "100%",
     aspectRatio: TOKENS.layout.coverAspectRatio,
     borderRadius: TOKENS.radius.cover,
     overflow: "hidden",
     backgroundColor: TOKENS.colors.bgSectionBand,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderCover,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.14,
-    shadowRadius: 2,
-    elevation: 1,
     position: "relative",
   },
   coverImage: {
@@ -355,7 +363,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.notificationRed,
     borderWidth: 1,
     borderColor: "#FFFFFF",
   },
@@ -375,16 +383,23 @@ const styles = StyleSheet.create({
   offlineBadgeWithBar: {
     bottom: 6,
   },
-  progressTrack: {
+  progressTrackOverlay: {
     position: "absolute",
     left: 0,
     right: 0,
     bottom: 0,
     height: TOKENS.layout.progressBarHeight,
+    backgroundColor: "rgba(0, 0, 0, 0.22)",
+  },
+  progressTrackBelow: {
+    width: "100%",
+    height: 3.5,
+    marginTop: 4,
     backgroundColor: TOKENS.colors.progressTrack,
+    overflow: "hidden",
   },
   progressFill: {
     height: "100%",
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
 });

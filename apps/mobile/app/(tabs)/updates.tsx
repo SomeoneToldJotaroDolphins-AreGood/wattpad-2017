@@ -57,9 +57,6 @@ export default function UpdatesScreen() {
   const [loading, setLoading] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
   const setUnreadUpdatesCount = useConfigStore((s) => s.setUnreadUpdatesCount);
-  const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const relaySecret = useConfigStore((s) => s.relaySecret);
-  const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
 
   const refreshBadge = useCallback(async () => {
     try {
@@ -106,10 +103,6 @@ export default function UpdatesScreen() {
 
   const runCheck = useCallback(async () => {
     if (checking) return;
-    if (!isRelayConfigured) {
-      setCheckError("Configure your relay in Settings to check for updates.");
-      return;
-    }
     setChecking(true);
     setCheckError(null);
     setSummary(null);
@@ -131,7 +124,7 @@ export default function UpdatesScreen() {
       setProgress(null);
       abortRef.current = null;
     }
-  }, [checking, isRelayConfigured, load]);
+  }, [checking, load]);
 
   const openEvent = useCallback(
     async (row: EventRow) => {
@@ -188,6 +181,7 @@ export default function UpdatesScreen() {
     <View style={styles.screen}>
       <AppHeader
         title="Updates"
+        showBrandMark
         variant="orange"
         rightSlot={
           <Pressable
@@ -288,7 +282,7 @@ export default function UpdatesScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   headerButton: {
     width: 36,
@@ -297,6 +291,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   checkBar: {
+    backgroundColor: TOKENS.colors.bgPrimary,
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderBottomWidth: 1,
@@ -330,6 +325,7 @@ const styles = StyleSheet.create({
   eventRow: {
     flexDirection: "row",
     alignItems: "center",
+    backgroundColor: TOKENS.colors.bgPrimary,
     paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 12,
@@ -364,12 +360,11 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: TOKENS.colors.brandOrange,
+    backgroundColor: TOKENS.colors.notificationRed,
   },
   hairline: {
     height: 1,
-    backgroundColor: TOKENS.colors.bgChip,
-    marginLeft: 64,
+    backgroundColor: TOKENS.colors.borderHairline,
   },
   centerBox: {
     alignItems: "center",

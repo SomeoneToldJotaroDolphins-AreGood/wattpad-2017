@@ -222,7 +222,7 @@ const styles = StyleSheet.create({
     borderLeftColor: TOKENS.colors.ao3Crimson,
   },
   chipWarning: {
-    backgroundColor: "#FFF2EC",
+    backgroundColor: "#FFF7E8",
   },
   chipPressed: {
     opacity: 0.72,
@@ -236,7 +236,7 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.textPrimary,
   },
   chipTextWarning: {
-    color: "#8A2B05",
+    color: "#8A4E00",
     fontWeight: "500",
   },
   toggleBtn: {
@@ -246,6 +246,6 @@ const styles = StyleSheet.create({
   toggleText: {
     fontSize: 12,
     fontWeight: "600",
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.brandOrangeLink,
   },
 });

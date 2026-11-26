@@ -13,7 +13,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Search as SearchIcon,
-  Settings,
   SlidersHorizontal,
   X,
 } from "lucide-react-native";
@@ -24,14 +23,13 @@ import {
   type SourceFilter,
   type UnifiedWork,
 } from "@wattpad2017/shared";
-import { relayClient } from "../../src/api/client";
+import { apiClient } from "../../src/api/client";
 import {
   Ao3FilterSheet,
   countActiveAo3Filters,
 } from "../../src/components/Ao3FilterSheet";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import { StatRow } from "../../src/components/StatRow";
-import { useConfigStore } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
 
 const SOURCE_TABS: Array<{ key: SourceFilter; label: string }> = [
@@ -107,10 +105,6 @@ export default function SearchScreen() {
     source?: string;
   }>();
 
-  const relayBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const relaySecret = useConfigStore((s) => s.relaySecret);
-  const isRelayConfigured = Boolean(relayBaseUrl.trim() && relaySecret.trim());
-
   const [inputText, setInputText] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [activeTag, setActiveTag] = useState("");
@@ -167,18 +161,6 @@ export default function SearchScreen() {
         return;
       }
 
-      if (!isRelayConfigured) {
-        abortRef.current?.abort();
-        setLoading(false);
-        setLoadingMore(false);
-        setLoadMoreError(null);
-        setErrorMsg(
-          "Configure your Relay Base URL and X-Relay-Secret in Settings to search.",
-        );
-        setHasSearched(true);
-        return;
-      }
-
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -195,7 +177,7 @@ export default function SearchScreen() {
       setHasSearched(true);
 
       try {
-        const res = await relayClient.search({
+        const res = await apiClient.search({
           source: opts.source,
           q: opts.q.trim() || undefined,
           tag: opts.tag.trim() || undefined,
@@ -240,7 +222,7 @@ export default function SearchScreen() {
         }
       }
     },
-    [isRelayConfigured],
+    [],
   );
 
   // Sync incoming navigation params (from Home Browse tiles or Story Detail tags).
@@ -609,26 +591,16 @@ export default function SearchScreen() {
       {loading ? (
         <View style={styles.centeredBox}>
           <ActivityIndicator color={TOKENS.colors.brandOrange} />
-          <Text style={styles.centeredText}>Searching via relay…</Text>
+          <Text style={styles.centeredText}>Searching…</Text>
         </View>
       ) : errorMsg ? (
         <View style={styles.centeredBox}>
           <Text style={styles.errorTitle}>Search Unavailable</Text>
           <Text style={styles.centeredText}>{errorMsg}</Text>
           <View style={styles.errorBtnRow}>
-            {isRelayConfigured ? (
-              <Pressable style={styles.primaryBtn} onPress={handleSubmit}>
-                <Text style={styles.primaryBtnText}>RETRY</Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                style={styles.primaryBtn}
-                onPress={() => router.push("/settings")}
-              >
-                <Settings size={14} color="#FFFFFF" />
-                <Text style={styles.primaryBtnText}>OPEN SETTINGS</Text>
-              </Pressable>
-            )}
+            <Pressable style={styles.primaryBtn} onPress={handleSubmit}>
+              <Text style={styles.primaryBtnText}>RETRY</Text>
+            </Pressable>
           </View>
         </View>
       ) : !hasSearched ? (
@@ -732,7 +704,7 @@ export default function SearchScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   searchHeader: {
     backgroundColor: TOKENS.colors.brandOrange,
@@ -803,18 +775,18 @@ const styles = StyleSheet.create({
   },
   sourceTabLabel: {
     ...TOKENS.typography.subTabLabel,
-    color: TOKENS.colors.textSecondary,
+    color: TOKENS.colors.textSubTabInactive,
   },
   sourceTabLabelActive: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.textPrimary,
   },
   sourceIndicator: {
     position: "absolute",
     bottom: 0,
     left: 0,
     right: 0,
-    height: 2.5,
-    backgroundColor: TOKENS.colors.brandOrange,
+    height: 3,
+    backgroundColor: TOKENS.colors.completedTeal,
   },
   sortBar: {
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
@@ -836,8 +808,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
   },
   sortChipActive: {
-    borderColor: TOKENS.colors.brandOrange,
-    backgroundColor: "#FFF2EC",
+    borderColor: TOKENS.colors.completedTeal,
+    backgroundColor: "#E8F8F8",
   },
   sortChipText: {
     fontSize: 11,
@@ -845,7 +817,7 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.textSecondary,
   },
   sortChipTextActive: {
-    color: TOKENS.colors.brandOrange,
+    color: TOKENS.colors.tealDark,
   },
   activeChip: {
     flexDirection: "row",
@@ -869,18 +841,19 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
   },
   warningStrip: {
-    backgroundColor: "#FFF6F2",
+    backgroundColor: "#FFF7E8",
     borderBottomWidth: 1,
-    borderBottomColor: "#FAD6C6",
+    borderBottomColor: "#F2E4CC",
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
   warningText: {
     fontSize: 12,
-    color: "#9A3408",
+    color: "#8A4E00",
   },
   scroll: {
     flex: 1,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   emptySearchContent: {
     padding: 16,
@@ -915,7 +888,7 @@ const styles = StyleSheet.create({
     borderLeftWidth: 3,
     borderLeftColor: TOKENS.colors.ao3Crimson,
     borderRadius: TOKENS.radius.card,
-    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    backgroundColor: TOKENS.colors.bgPrimary,
     gap: 8,
   },
   ao3HintTitle: {

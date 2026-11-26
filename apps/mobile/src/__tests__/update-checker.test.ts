@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { UnifiedWork, WorkId } from "@wattpad2017/shared";
-import { RelayError } from "../api/relayClient";
+import { UpstreamError } from "../api/errors";
 import { defaultSleep } from "../db/downloadEngine";
 import {
   detectNewChapters,
@@ -174,7 +174,7 @@ describe("runUpdateCheck", () => {
           fetched.push(target.workId);
           if (target.workId === "ao3:1") {
             ao3FirstAttempts += 1;
-            throw new RelayError(429, "Too many requests", 2);
+            throw new UpstreamError("Too many requests", 429, 2);
           }
           return makeWork(target.workId, target.source, 2);
         },

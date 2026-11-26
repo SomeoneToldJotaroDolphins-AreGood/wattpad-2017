@@ -8,7 +8,7 @@
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
-      "backgroundColor": "#FF500A"
+      "backgroundColor": "#FF9912"
     },
     "ios": {
       "supportsTablet": true,
@@ -21,7 +21,7 @@
       "package": "com.personal.wattpad2017",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#FF500A"
+        "backgroundColor": "#FF9912"
       },
       "permissions": [
         "android.permission.INTERNET",

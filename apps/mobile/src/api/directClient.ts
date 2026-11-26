@@ -1,0 +1,270 @@
+import {
+  sanitizeMediaUrl,
+  type Ao3Filters,
+  type DiscoverResponse,
+  type SearchQuery,
+  type SearchResult,
+  type SearchSort,
+  type Source,
+  type SourceFilter,
+  type UnifiedChapter,
+  type UnifiedComment,
+  type UnifiedWork,
+} from "@wattpad2017/shared";
+import { Ao3Adapter } from "./ao3";
+import { UpstreamError } from "./errors";
+import { PoliteRateLimiter, type FetchLike } from "./rateLimiter";
+import { WattpadAdapter } from "./wattpad";
+
+export { UpstreamError } from "./errors";
+
+/**
+ * Resolves a media URL for direct on-device rendering/downloading.
+ * Preserves local `file://` URIs and unwraps any legacy `/api/media?url=...` proxy URLs.
+ */
+export function resolveDirectMediaUrl(
+  rawUrl: string | null | undefined,
+): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("file://")) return trimmed;
+  return sanitizeMediaUrl(trimmed);
+}
+
+function interleave(a: UnifiedWork[], b: UnifiedWork[]): UnifiedWork[] {
+  const out: UnifiedWork[] = [];
+  const max = Math.max(a.length, b.length);
+  for (let i = 0; i < max; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (left) out.push(left);
+    if (right) out.push(right);
+  }
+  return out;
+}
+
+function createAbortError(): Error {
+  const err = new Error("Request aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+export interface DirectClientOptions {
+  getAo3Cookie?: () => string | undefined;
+  wattpad?: WattpadAdapter;
+  ao3?: Ao3Adapter;
+  fetchImpl?: FetchLike;
+  ao3MinDelayMs?: number;
+}
+
+/**
+ * On-device client talking directly to Wattpad and AO3 without any proxy/relay server.
+ */
+export class DirectClient {
+  private readonly getAo3Cookie?: () => string | undefined;
+  private readonly wattpad: WattpadAdapter;
+  private readonly ao3: Ao3Adapter;
+
+  constructor(options: DirectClientOptions = {}) {
+    this.getAo3Cookie = options.getAo3Cookie;
+    const fetchFn = options.fetchImpl ?? fetch;
+    this.wattpad = options.wattpad ?? new WattpadAdapter({ fetchFn });
+    this.ao3 =
+      options.ao3 ??
+      new Ao3Adapter({
+        rateLimiter: new PoliteRateLimiter({
+          minDelayMs: options.ao3MinDelayMs ?? 1200,
+          fetchFn,
+        }),
+      });
+  }
+
+  getMediaRequest(rawUrl: string | null | undefined): {
+    uri: string;
+    headers: Record<string, string>;
+  } | null {
+    const uri = resolveDirectMediaUrl(rawUrl);
+    if (!uri) return null;
+    return { uri, headers: {} };
+  }
+
+  private resolveAo3Cookie(): string | undefined {
+    const cookie = this.getAo3Cookie?.()?.trim();
+    return cookie || undefined;
+  }
+
+  async discover(
+    source: SourceFilter = "all",
+    signal?: AbortSignal,
+  ): Promise<DiscoverResponse> {
+    if (source === "wattpad") {
+      return this.wattpad.discover(signal);
+    }
+
+    if (source === "ao3") {
+      return this.ao3.discover(this.resolveAo3Cookie(), signal);
+    }
+
+    const ao3Cookie = this.resolveAo3Cookie();
+    const [wpSettled, ao3Settled] = await Promise.allSettled([
+      this.wattpad.discover(signal),
+      this.ao3.discover(ao3Cookie, signal),
+    ]);
+
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const warnings: string[] = [];
+    const featured: UnifiedWork[] = [];
+    const shelves: DiscoverResponse["shelves"] = [];
+
+    if (wpSettled.status === "fulfilled") {
+      featured.push(...wpSettled.value.featured.slice(0, 3));
+      shelves.push(...wpSettled.value.shelves);
+    } else {
+      warnings.push("Wattpad discover is temporarily unavailable.");
+    }
+
+    if (ao3Settled.status === "fulfilled") {
+      featured.push(...ao3Settled.value.featured.slice(0, 2));
+      shelves.push(...ao3Settled.value.shelves);
+    } else {
+      warnings.push("AO3 discover is temporarily unavailable.");
+    }
+
+    if (wpSettled.status === "rejected" && ao3Settled.status === "rejected") {
+      throw new UpstreamError(warnings.join(" "), 502);
+    }
+
+    return {
+      featured,
+      shelves,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  async search(params: {
+    source: SourceFilter;
+    q?: string;
+    tag?: string;
+    sort?: SearchSort;
+    page?: number;
+    limit?: number;
+    ao3?: Ao3Filters;
+    signal?: AbortSignal;
+  }): Promise<SearchResult> {
+    const page = Math.max(params.page ?? 1, 1);
+    const limit = Math.min(Math.max(params.limit ?? 20, 1), 40);
+    const query: SearchQuery = {
+      source: params.source,
+      ...(params.q?.trim() ? { q: params.q.trim() } : {}),
+      ...(params.tag?.trim() ? { tag: params.tag.trim() } : {}),
+      ...(params.sort ? { sort: params.sort } : {}),
+      page,
+      limit,
+      ...(params.source !== "wattpad" && params.ao3 ? { ao3: params.ao3 } : {}),
+    };
+
+    if (params.source === "wattpad") {
+      return this.wattpad.search(query, params.signal);
+    }
+
+    if (params.source === "ao3") {
+      return this.ao3.search(query, this.resolveAo3Cookie(), params.signal);
+    }
+
+    const ao3Cookie = this.resolveAo3Cookie();
+    const [wpSettled, ao3Settled] = await Promise.allSettled([
+      this.wattpad.search(query, params.signal),
+      this.ao3.search(query, ao3Cookie, params.signal),
+    ]);
+
+    if (params.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const warnings: string[] = [];
+    let wpItems: UnifiedWork[] = [];
+    let ao3Items: UnifiedWork[] = [];
+    let hasMore = false;
+
+    if (wpSettled.status === "fulfilled") {
+      wpItems = wpSettled.value.items;
+      hasMore = hasMore || wpSettled.value.hasMore;
+    } else {
+      warnings.push("Wattpad search failed.");
+    }
+
+    if (ao3Settled.status === "fulfilled") {
+      ao3Items = ao3Settled.value.items;
+      hasMore = hasMore || ao3Settled.value.hasMore;
+    } else {
+      warnings.push("AO3 search failed or rate-limited.");
+    }
+
+    if (wpSettled.status === "rejected" && ao3Settled.status === "rejected") {
+      throw new UpstreamError(warnings.join(" "), 502);
+    }
+
+    return {
+      items: interleave(wpItems, ao3Items),
+      page,
+      hasMore,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  async getWork(
+    source: Source,
+    sourceId: string,
+    signal?: AbortSignal,
+  ): Promise<UnifiedWork> {
+    if (source === "wattpad") {
+      return this.wattpad.getWork(sourceId, signal);
+    }
+    return this.ao3.getWork(sourceId, this.resolveAo3Cookie(), signal);
+  }
+
+  async getChapter(
+    source: Source,
+    workSourceId: string,
+    chapterId: string,
+    signal?: AbortSignal,
+  ): Promise<UnifiedChapter> {
+    if (source === "wattpad") {
+      return this.wattpad.getChapter(workSourceId, chapterId, signal);
+    }
+    return this.ao3.getChapter(
+      workSourceId,
+      chapterId,
+      this.resolveAo3Cookie(),
+      signal,
+    );
+  }
+
+  async getComments(
+    source: Source,
+    workSourceId: string,
+    chapterId: string,
+    paragraphId?: string,
+    signal?: AbortSignal,
+  ): Promise<{ comments: UnifiedComment[] }> {
+    const comments =
+      source === "wattpad"
+        ? await this.wattpad.getComments(
+            workSourceId,
+            chapterId,
+            paragraphId,
+            signal,
+          )
+        : await this.ao3.getComments(
+            workSourceId,
+            chapterId,
+            this.resolveAo3Cookie(),
+            signal,
+          );
+    return { comments };
+  }
+}

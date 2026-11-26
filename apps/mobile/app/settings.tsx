@@ -17,8 +17,6 @@ import * as Sharing from "expo-sharing";
 import * as DocumentPicker from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import { AppHeader } from "../src/components/AppHeader";
-import { relayClient } from "../src/api/client";
-import { normalizeRelayBaseUrl } from "../src/api/relayClient";
 import { useConfigStore } from "../src/store/useConfigStore";
 import {
   exportLibraryBackup,
@@ -29,35 +27,24 @@ import { clearCoverCache, getCoverCacheSize } from "../src/db/cacheManager";
 import { formatBytes } from "../src/utils/format";
 import { TOKENS } from "../src/theme/tokens";
 
-type ConnectionStatus = "idle" | "testing" | "ok" | "failed";
-
 export default function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const storedBaseUrl = useConfigStore((s) => s.relayBaseUrl);
-  const storedSecret = useConfigStore((s) => s.relaySecret);
   const storedCookie = useConfigStore((s) => s.ao3Cookie);
   const storedName = useConfigStore((s) => s.displayName);
-  const setRelayConfig = useConfigStore((s) => s.setRelayConfig);
   const setAo3Cookie = useConfigStore((s) => s.setAo3Cookie);
   const setDisplayName = useConfigStore((s) => s.setDisplayName);
 
-  const [baseUrl, setBaseUrl] = useState(storedBaseUrl);
-  const [secret, setSecret] = useState(storedSecret);
   const [cookie, setCookie] = useState(storedCookie);
   const [displayName, setDisplayNameLocal] = useState(storedName);
-  const [connection, setConnection] = useState<ConnectionStatus>("idle");
-  const [connectionMessage, setConnectionMessage] = useState<string | null>(null);
   const [cacheSize, setCacheSize] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    setBaseUrl(storedBaseUrl);
-    setSecret(storedSecret);
     setCookie(storedCookie);
     setDisplayNameLocal(storedName);
-  }, [storedBaseUrl, storedSecret, storedCookie, storedName]);
+  }, [storedCookie, storedName]);
 
   const refreshCacheSize = useCallback(() => {
     void getCoverCacheSize()
@@ -67,58 +54,6 @@ export default function SettingsScreen() {
 
   useEffect(refreshCacheSize, [refreshCacheSize]);
 
-  const handleSaveRelay = useCallback(async () => {
-    let normalizedUrl: string;
-    try {
-      normalizedUrl = normalizeRelayBaseUrl(baseUrl);
-    } catch (err) {
-      Alert.alert(
-        "Invalid Relay URL",
-        err instanceof Error ? err.message : "Invalid relay base URL.",
-      );
-      return;
-    }
-    setBusy("relay");
-    try {
-      await setRelayConfig(normalizedUrl, secret);
-      setConnection("idle");
-      setConnectionMessage(null);
-      Alert.alert("Saved", "Relay settings stored securely on this device.");
-    } catch {
-      Alert.alert("Could not save", "Secure storage is unavailable.");
-    } finally {
-      setBusy(null);
-    }
-  }, [baseUrl, secret, setRelayConfig]);
-
-  const handleTestConnection = useCallback(async () => {
-    setConnection("testing");
-    setConnectionMessage(null);
-    try {
-      const normalizedUrl = normalizeRelayBaseUrl(baseUrl);
-      if (!normalizedUrl) {
-        setConnection("failed");
-        setConnectionMessage("Relay Base URL is not configured in Settings.");
-        return;
-      }
-      // Persist first so the client uses exactly what the user typed.
-      await setRelayConfig(normalizedUrl, secret);
-      const result = await relayClient.checkHealth();
-      if (result.ok) {
-        setConnection("ok");
-        setConnectionMessage("Relay is reachable and the secret is accepted.");
-      } else {
-        setConnection("failed");
-        setConnectionMessage("Relay responded but reported unhealthy.");
-      }
-    } catch (err) {
-      setConnection("failed");
-      setConnectionMessage(
-        err instanceof Error ? err.message : "Could not reach the relay.",
-      );
-    }
-  }, [baseUrl, secret, setRelayConfig]);
-
   const handleSaveCookie = useCallback(async () => {
     setBusy("cookie");
     try {
@@ -126,7 +61,7 @@ export default function SettingsScreen() {
       Alert.alert(
         "Saved",
         cookie.trim()
-          ? "AO3 session cookie stored. It is only sent to AO3 through your relay."
+          ? "AO3 session cookie stored. It is only sent directly to archiveofourown.org."
           : "AO3 session cookie removed.",
       );
     } catch {
@@ -272,79 +207,6 @@ export default function SettingsScreen() {
           ]}
           keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.sectionLabel}>RELAY CONNECTION</Text>
-          <View style={styles.group}>
-            <Text style={styles.fieldLabel}>Relay Base URL</Text>
-            <TextInput
-              style={styles.input}
-              value={baseUrl}
-              onChangeText={setBaseUrl}
-              placeholder="https://your-relay.vercel.app"
-              placeholderTextColor={TOKENS.colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-            />
-            <View style={styles.hairline} />
-            <Text style={styles.fieldLabel}>X-Relay-Secret</Text>
-            <TextInput
-              style={styles.input}
-              value={secret}
-              onChangeText={setSecret}
-              placeholder="Your private relay secret"
-              placeholderTextColor={TOKENS.colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-            />
-            <View style={styles.hairline} />
-            <View style={styles.buttonRow}>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.primaryButton,
-                  pressed && styles.primaryButtonPressed,
-                ]}
-                onPress={() => void handleSaveRelay()}
-                disabled={busy === "relay"}
-              >
-                <Text style={styles.primaryButtonLabel}>SAVE</Text>
-              </Pressable>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.secondaryButton,
-                  pressed && styles.secondaryButtonPressed,
-                ]}
-                onPress={() => void handleTestConnection()}
-                disabled={connection === "testing"}
-              >
-                {connection === "testing" ? (
-                  <ActivityIndicator size="small" color={TOKENS.colors.brandOrange} />
-                ) : (
-                  <Text style={styles.secondaryButtonLabel}>TEST CONNECTION</Text>
-                )}
-              </Pressable>
-            </View>
-            {connectionMessage ? (
-              <Text
-                style={[
-                  styles.connectionMessage,
-                  {
-                    color:
-                      connection === "ok"
-                        ? TOKENS.colors.completedTeal
-                        : TOKENS.colors.ao3Crimson,
-                  },
-                ]}
-              >
-                {connectionMessage}
-              </Text>
-            ) : null}
-            <Text style={styles.helpText}>
-              All Wattpad and AO3 traffic goes through this relay. Nothing is
-              requested directly from the source sites.
-            </Text>
-          </View>
-
           <Text style={styles.sectionLabel}>AO3 LOCKED WORKS (OPTIONAL)</Text>
           <View style={styles.group}>
             <Text style={styles.fieldLabel}>AO3 Session Cookie</Text>
@@ -371,7 +233,7 @@ export default function SettingsScreen() {
             </Pressable>
             <Text style={styles.helpText}>
               Only needed for archive-locked AO3 works. Stored in the device
-              keychain and forwarded to AO3 only, never logged by the relay.
+              keychain and sent directly to archiveofourown.org only.
             </Text>
           </View>
 
@@ -460,7 +322,7 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: TOKENS.colors.bgPrimary,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   flex: {
     flex: 1,
@@ -491,7 +353,9 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   input: {
-    backgroundColor: TOKENS.colors.bgSectionBand,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderHairline,
     borderRadius: TOKENS.radius.button,
     paddingHorizontal: 10,
     paddingVertical: 9,

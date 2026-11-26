@@ -1,4 +1,4 @@
-import { relayClient } from "../api/client";
+import { apiClient } from "../api/client";
 import { defaultSleep } from "./downloadEngine";
 import {
   getLibraryWorks,
@@ -38,7 +38,7 @@ export function checkLibraryUpdates(
         }));
       },
       fetchWork: (target, signal) =>
-        relayClient.getWork(target.source, target.sourceId, signal),
+        apiClient.getWork(target.source, target.sourceId, signal),
       onWorkChecked: async (result) => {
         // Refresh cached metadata; keep library status / unread state intact.
         await upsertWork(result.latestWork);
