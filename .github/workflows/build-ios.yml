@@ -1,0 +1,219 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Xcode build configuration
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+      target:
+        description: Target output (unsigned .ipa for sideloading or .app.zip for iOS Simulator)
+        type: choice
+        default: device-ipa
+        options:
+          - device-ipa
+          - simulator
+      publish_release:
+        description: Also upload the iOS artifact to a GitHub Release
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared workspace package
+        run: pnpm --filter @wattpad2017/shared build
+
+      - name: Resolve build metadata
+        id: meta
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./apps/mobile/app.json').expo.version")"
+
+          BUILD_TYPE="${INPUT_BUILD_TYPE:-release}"
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            XCODE_CONFIG="Debug"
+          else
+            BUILD_TYPE="release"
+            XCODE_CONFIG="Release"
+          fi
+
+          TARGET="${INPUT_TARGET:-device-ipa}"
+          if [ "$TARGET" = "simulator" ]; then
+            SDK="iphonesimulator"
+            DESTINATION="generic/platform=iOS Simulator"
+            ARTIFACT_NAME="wattpad-2017-v${VERSION}-${BUILD_TYPE}-ios-simulator.app.zip"
+          else
+            TARGET="device-ipa"
+            SDK="iphoneos"
+            DESTINATION="generic/platform=iOS"
+            ARTIFACT_NAME="wattpad-2017-v${VERSION}-${BUILD_TYPE}-unsigned.ipa"
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "build_type=$BUILD_TYPE"
+            echo "xcode_config=$XCODE_CONFIG"
+            echo "target=$TARGET"
+            echo "sdk=$SDK"
+            echo "destination=$DESTINATION"
+            echo "tag=$TAG"
+            echo "artifact_name=$ARTIFACT_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate iOS project (Expo prebuild)
+        working-directory: apps/mobile
+        env:
+          CI: '1'
+        run: |
+          set -euo pipefail
+          pnpm exec expo prebuild --platform ios --no-install
+          echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-cocoapods-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/ios/Podfile') }}
+          restore-keys: ${{ runner.os }}-cocoapods-
+
+      - name: Install CocoaPods dependencies
+        working-directory: apps/mobile/ios
+        env:
+          LANG: en_US.UTF-8
+        run: |
+          set -euo pipefail
+          pod install || pod install --repo-update
+
+      - name: Build iOS app
+        id: build
+        working-directory: apps/mobile/ios
+        env:
+          EXPO_PUBLIC_WATTPAD_PROXY_URL: ${{ vars.EXPO_PUBLIC_WATTPAD_PROXY_URL }}
+          XCODE_CONFIG: ${{ steps.meta.outputs.xcode_config }}
+          SDK: ${{ steps.meta.outputs.sdk }}
+          DESTINATION: ${{ steps.meta.outputs.destination }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+        run: |
+          set -euo pipefail
+          WORKSPACE="$(find . -maxdepth 1 -name '*.xcworkspace' ! -name 'project.xcworkspace' -print -quit)"
+          WORKSPACE="${WORKSPACE#./}"
+          if [ -z "$WORKSPACE" ]; then
+            echo "ERROR: No .xcworkspace found in apps/mobile/ios" >&2
+            exit 1
+          fi
+          SCHEME="${WORKSPACE%.xcworkspace}"
+
+          xcodebuild build \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration "$XCODE_CONFIG" \
+            -sdk "$SDK" \
+            -destination "$DESTINATION" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+          PRODUCTS_DIR="build/Build/Products/${XCODE_CONFIG}-${SDK}"
+          APP_PATH="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built .app not found in $PRODUCTS_DIR" >&2
+            exit 1
+          fi
+          if [ "$BUILD_TYPE" = "release" ] && [ ! -f "$APP_PATH/main.jsbundle" ]; then
+            echo "ERROR: Expected release JS bundle missing at $APP_PATH/main.jsbundle" >&2
+            exit 1
+          fi
+
+          echo "app_path=apps/mobile/ios/${APP_PATH#./}" >> "$GITHUB_OUTPUT"
+
+      - name: Package iOS artifact
+        env:
+          APP_PATH: ${{ steps.build.outputs.app_path }}
+          TARGET: ${{ steps.meta.outputs.target }}
+          ARTIFACT_NAME: ${{ steps.meta.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-ios
+          OUT_PATH="$(pwd)/dist-ios/${ARTIFACT_NAME}"
+
+          if [ "$TARGET" = "device-ipa" ]; then
+            STAGE_DIR="$(mktemp -d)"
+            trap 'rm -rf "$STAGE_DIR"' EXIT
+            mkdir -p "$STAGE_DIR/Payload"
+            cp -a "$APP_PATH" "$STAGE_DIR/Payload/"
+            (cd "$STAGE_DIR" && zip -qry "$OUT_PATH" Payload)
+          else
+            ditto -c -k --keepParent "$APP_PATH" "$OUT_PATH"
+          fi
+
+          ls -lh "$OUT_PATH"
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: dist-ios/${{ steps.meta.outputs.artifact_name }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ARTIFACT_NAME: ${{ steps.meta.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          ARTIFACT="dist-ios/${ARTIFACT_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARTIFACT" --clobber
+          else
+            gh release create "$TAG" "$ARTIFACT" \
+              --title "Wattpad 2017 $TAG" \
+              --notes "Built via GitHub Actions (unsigned iOS IPA for sideloading)." \
+              || gh release upload "$TAG" "$ARTIFACT" --clobber
+          fi
