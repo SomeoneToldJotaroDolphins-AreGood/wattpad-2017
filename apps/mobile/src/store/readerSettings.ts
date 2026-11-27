@@ -25,6 +25,7 @@ export interface ReaderSettingsValues {
   useSystemBrightness: boolean;
   brightness: number;
   readingMode: ReaderMode;
+  pagingEdgeTaps: boolean;
   showInlineComments: boolean;
   autoExpandNotes: boolean;
   autoScrollSpeed: number;
@@ -43,6 +44,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettingsValues = {
   useSystemBrightness: true,
   brightness: 0.85,
   readingMode: "scroll",
+  pagingEdgeTaps: false,
   showInlineComments: true,
   autoExpandNotes: false,
   autoScrollSpeed: 1.0,
@@ -132,6 +134,7 @@ export function parseReaderSettings(raw: string): ReaderSettingsValues | null {
       MODES,
       DEFAULT_READER_SETTINGS.readingMode,
     ),
+    pagingEdgeTaps: obj.pagingEdgeTaps === true,
     showInlineComments:
       typeof obj.showInlineComments === "boolean"
         ? obj.showInlineComments

@@ -17,6 +17,14 @@ import {
   formatReadingTimeLeft,
   splitTextWithHighlights,
 } from "../utils/readerHelpers";
+import {
+  DUO_ANIMATION_CONFIG,
+  computeDragProgress,
+  getDuoThemeVisuals,
+  resolvePagingTapAction,
+  shouldCapturePagingDrag,
+  shouldCommitPagingDrag,
+} from "../utils/pagingInteraction";
 
 describe("Reader rich-text parser (sanitized HTML only)", () => {
   it("parses nested inline formatting", () => {
@@ -167,6 +175,7 @@ describe("Reader settings persistence validation", () => {
         useSystemBrightness: false,
         brightness: 0,
         readingMode: "paging",
+        pagingEdgeTaps: true,
         showInlineComments: false,
         autoExpandNotes: true,
         autoScrollSpeed: 9,
@@ -183,6 +192,7 @@ describe("Reader settings persistence validation", () => {
     assert.equal(parsed?.useSystemBrightness, false);
     assert.equal(parsed?.brightness, 0.1);
     assert.equal(parsed?.readingMode, "paging");
+    assert.equal(parsed?.pagingEdgeTaps, true);
     assert.equal(parsed?.showInlineComments, false);
     assert.equal(parsed?.autoExpandNotes, true);
     assert.equal(parsed?.autoScrollSpeed, 3);
@@ -203,6 +213,7 @@ describe("Reader settings persistence validation", () => {
     assert.equal(parsed?.paragraphSpacing, "normal");
     assert.equal(parsed?.paragraphIndent, false);
     assert.equal(parsed?.useSystemBrightness, true);
+    assert.equal(parsed?.pagingEdgeTaps, false);
     assert.equal(parsed?.showInlineComments, true);
     assert.equal(parsed?.autoExpandNotes, false);
     assert.equal(parsed?.autoScrollSpeed, 1);
@@ -284,5 +295,141 @@ describe("Reading progress stays clamped across chapters", () => {
         assert.ok(percent >= 0 && percent <= 1);
       }
     }
+  });
+});
+
+describe("Paging interaction & Duo animation helpers", () => {
+  it("resolves tap zones cleanly across chrome state and edge-tap modes", () => {
+    // When chrome is visible, tapping anywhere dismisses chrome instead of flipping pages.
+    for (const x of [10, 200, 390]) {
+      for (const y of [20, 400, 780]) {
+        assert.equal(
+          resolvePagingTapAction({
+            x,
+            y,
+            width: 400,
+            height: 800,
+            chromeVisible: true,
+            edgeTapsEnabled: true,
+          }),
+          "dismissChrome",
+        );
+      }
+    }
+
+    // With edge taps disabled (default), tapping anywhere opens options.
+    assert.equal(
+      resolvePagingTapAction({
+        x: 10,
+        y: 400,
+        width: 400,
+        height: 800,
+        chromeVisible: false,
+        edgeTapsEnabled: false,
+      }),
+      "toggleChrome",
+    );
+    assert.equal(
+      resolvePagingTapAction({
+        x: 390,
+        y: 400,
+        width: 400,
+        height: 800,
+        chromeVisible: false,
+        edgeTapsEnabled: false,
+      }),
+      "toggleChrome",
+    );
+
+    // With edge taps enabled, top 18% band and center 64% open options; outer 18% left/right turn pages.
+    assert.equal(
+      resolvePagingTapAction({
+        x: 10,
+        y: 100,
+        width: 400,
+        height: 800,
+        chromeVisible: false,
+        edgeTapsEnabled: true,
+      }),
+      "toggleChrome",
+    );
+    assert.equal(
+      resolvePagingTapAction({
+        x: 40,
+        y: 400,
+        width: 400,
+        height: 800,
+        chromeVisible: false,
+        edgeTapsEnabled: true,
+      }),
+      "prev",
+    );
+    assert.equal(
+      resolvePagingTapAction({
+        x: 360,
+        y: 400,
+        width: 400,
+        height: 800,
+        chromeVisible: false,
+        edgeTapsEnabled: true,
+      }),
+      "next",
+    );
+    assert.equal(
+      resolvePagingTapAction({
+        x: 200,
+        y: 400,
+        width: 400,
+        height: 800,
+        chromeVisible: false,
+        edgeTapsEnabled: true,
+      }),
+      "toggleChrome",
+    );
+  });
+
+  it("captures horizontal drags and ignores jitter or vertical scrolls", () => {
+    assert.equal(shouldCapturePagingDrag(6, 0), false);
+    assert.equal(shouldCapturePagingDrag(24, 30), false);
+    assert.equal(shouldCapturePagingDrag(-28, 8), true);
+    assert.equal(shouldCapturePagingDrag(28, 8), true);
+  });
+
+  it("computes normalized drag progress and bounded boundary rubber-band", () => {
+    assert.equal(computeDragProgress(0, 400, true), 0);
+    assert.equal(computeDragProgress(-400, 400, true), 1);
+    const mid = computeDragProgress(-110, 400, true);
+    assert.ok(mid > 0.4 && mid < 0.6);
+
+    const lowBoundary = computeDragProgress(40, 400, false);
+    const highBoundary = computeDragProgress(400, 400, false);
+    assert.ok(lowBoundary > 0 && lowBoundary < highBoundary);
+    assert.ok(highBoundary < DUO_ANIMATION_CONFIG.rubberBandMax);
+  });
+
+  it("commits drag on threshold or aligned flick and cancels otherwise", () => {
+    assert.equal(shouldCommitPagingDrag(0.3, 0, "next", true), true);
+    assert.equal(shouldCommitPagingDrag(0.12, -0.6, "next", true), true);
+    assert.equal(shouldCommitPagingDrag(0.12, 0.6, "prev", true), true);
+    assert.equal(shouldCommitPagingDrag(0.12, 0.6, "next", true), false);
+    assert.equal(shouldCommitPagingDrag(0.05, -1.0, "next", true), false);
+    assert.equal(shouldCommitPagingDrag(0.9, -1.0, "next", false), false);
+  });
+
+  it("provides Duo theme visuals across light, sepia, night, and OLED night", () => {
+    const light = getDuoThemeVisuals("light", false);
+    const sepia = getDuoThemeVisuals("sepia", false);
+    const night = getDuoThemeVisuals("night", false);
+    const oled = getDuoThemeVisuals("night", true);
+
+    for (const v of [light, sepia, night, oled]) {
+      assert.ok(v.frostColor.length > 0);
+      assert.ok(v.sheenColor.length > 0);
+      assert.ok(v.shadowColor.length > 0);
+      assert.ok(v.creaseColor.length > 0);
+      assert.ok(v.sheenPeakOpacity > 0 && v.sheenPeakOpacity <= 1);
+      assert.ok(v.shadowPeakOpacity > 0 && v.shadowPeakOpacity <= 1);
+    }
+    assert.notEqual(night.frostColor, oled.frostColor);
   });
 });

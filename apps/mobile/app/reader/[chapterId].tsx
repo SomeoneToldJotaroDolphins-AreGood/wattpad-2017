@@ -11,8 +11,6 @@ import {
   Text,
   TextInput,
   View,
-  useWindowDimensions,
-  type GestureResponderEvent,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -52,6 +50,7 @@ import {
 } from "@wattpad2017/shared";
 import { apiClient } from "../../src/api/client";
 import { ReaderCommentsSheet } from "../../src/components/ReaderCommentsSheet";
+import { ReaderPagingStage } from "../../src/components/ReaderPagingStage";
 import { ReaderParagraph } from "../../src/components/ReaderParagraph";
 import { ReaderSettingsSheet } from "../../src/components/ReaderSettingsSheet";
 import {
@@ -84,7 +83,6 @@ import {
   MARGIN_PX,
   PARAGRAPH_GAP_PX,
   buildBookmarkExcerpt,
-  computeHorizontalSwipeDirection,
   countChapterWords,
   estimateReadingMinutesLeft,
   findParagraphMatches,
@@ -200,7 +198,6 @@ export default function ReaderScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
   const params = useLocalSearchParams<{
     chapterId: string;
     workId?: string | string[];
@@ -232,6 +229,7 @@ export default function ReaderScreen() {
   const useSystemBrightness = useReaderStore((s) => s.useSystemBrightness);
   const brightness = useReaderStore((s) => s.brightness);
   const readingMode = useReaderStore((s) => s.readingMode);
+  const pagingEdgeTaps = useReaderStore((s) => s.pagingEdgeTaps);
   const showInlineComments = useReaderStore((s) => s.showInlineComments);
   const autoExpandNotes = useReaderStore((s) => s.autoExpandNotes);
   const autoScrollSpeed = useReaderStore((s) => s.autoScrollSpeed);
@@ -296,8 +294,6 @@ export default function ReaderScreen() {
   const commentsAbortRef = useRef<AbortController | null>(null);
   const scrollAnchorRef = useRef(0);
   const pendingSyncToPagingRef = useRef(false);
-  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
-  const suppressNextTapRef = useRef(false);
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedBrightnessRef = useRef<number | null>(null);
   const appliedCustomBrightnessRef = useRef(false);
@@ -1041,57 +1037,12 @@ export default function ReaderScreen() {
     [chapter, jumpToParagraph, goToChapter],
   );
 
-  // Paging tap & swipe navigation.
-  const goPrevPageOrChapter = useCallback(() => {
-    if (safePageIndex > 0) setPageIndex(safePageIndex - 1);
-    else if (chapter?.prevChapterId) goToChapter(chapter.prevChapterId);
-  }, [safePageIndex, chapter?.prevChapterId, goToChapter]);
-
-  const goNextPageOrChapter = useCallback(() => {
-    if (safePageIndex < pages.length - 1) setPageIndex(safePageIndex + 1);
-    else if (chapter?.nextChapterId) goToChapter(chapter.nextChapterId);
-  }, [safePageIndex, pages.length, chapter?.nextChapterId, goToChapter]);
-
-  const handlePageTouchStart = useCallback((event: GestureResponderEvent) => {
-    swipeStartRef.current = {
-      x: event.nativeEvent.pageX,
-      y: event.nativeEvent.pageY,
-    };
+  const handlePagingViewportLayout = useCallback((width: number, height: number) => {
+    setContentWidth((prev) => (prev === width ? prev : width));
+    setViewport((prev) =>
+      prev.width === width && prev.height === height ? prev : { width, height },
+    );
   }, []);
-
-  const handlePageTouchEnd = useCallback(
-    (event: GestureResponderEvent) => {
-      const start = swipeStartRef.current;
-      swipeStartRef.current = null;
-      if (!start) return;
-      const dx = event.nativeEvent.pageX - start.x;
-      const dy = event.nativeEvent.pageY - start.y;
-      const direction = computeHorizontalSwipeDirection(dx, dy);
-      if (!direction) return;
-      suppressNextTapRef.current = true;
-      setTimeout(() => {
-        suppressNextTapRef.current = false;
-      }, 150);
-      if (direction === "next") goNextPageOrChapter();
-      else goPrevPageOrChapter();
-    },
-    [goNextPageOrChapter, goPrevPageOrChapter],
-  );
-
-  const handlePageTap = useCallback(
-    (event: GestureResponderEvent) => {
-      if (suppressNextTapRef.current) {
-        suppressNextTapRef.current = false;
-        return;
-      }
-      const x = event.nativeEvent.pageX;
-      const width = windowWidth > 0 ? windowWidth : 360;
-      if (x < width * 0.3) goPrevPageOrChapter();
-      else if (x > width * 0.7) goNextPageOrChapter();
-      else toggleChrome();
-    },
-    [windowWidth, goPrevPageOrChapter, goNextPageOrChapter, toggleChrome],
-  );
 
   const handleScrub = useCallback(
     (fraction: number) => {
@@ -1249,9 +1200,32 @@ export default function ReaderScreen() {
         pressed: TOKENS.colors.bgSectionBand,
       };
 
+  const renderPagingPageContent = (targetPageIdx: number) => {
+    const targetPage = pages[targetPageIdx];
+    if (!targetPage) return null;
+    return (
+      <>
+        {targetPageIdx === 0 ? chapterHeader : null}
+        {paragraphs
+          .slice(targetPage.startIndex, targetPage.endIndex + 1)
+          .map((p, i) => renderParagraph(p, targetPage.startIndex + i))}
+        {targetPageIdx === pages.length - 1 ? chapterFooter : null}
+      </>
+    );
+  };
+
+  const renderPagingEmptyContent = () => (
+    <>
+      {chapterHeader}
+      <Text style={[styles.emptyChapterText, { color: palette.secondary }]}>
+        No readable text in this chapter.
+      </Text>
+      {chapterFooter}
+    </>
+  );
+
   const scrollPadTop = Math.max(insets.top + 12, 24);
   const pagePadTop = Math.max(insets.top + 8, 16);
-  const pagePadBottom = Math.max(insets.bottom + 22, 32);
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg }]}>
@@ -1287,90 +1261,40 @@ export default function ReaderScreen() {
           </Pressable>
         </View>
       ) : readingMode === "paging" ? (
-        <View
-          style={[
-            styles.pageContainer,
-            {
-              paddingLeft: horizontalMargin + insets.left,
-              paddingRight: horizontalMargin + insets.right,
-              paddingTop: pagePadTop,
-              paddingBottom: pagePadBottom,
-            },
-          ]}
-          onTouchStart={handlePageTouchStart}
-          onTouchEnd={handlePageTouchEnd}
-        >
-          {paragraphs.length === 0 ? (
-            <ScrollView
-              style={styles.pageInner}
-              contentContainerStyle={styles.pageInnerContent}
-              showsVerticalScrollIndicator={false}
-              onLayout={(e) => {
-                setContentWidth(e.nativeEvent.layout.width);
-                setViewport({
-                  width: e.nativeEvent.layout.width,
-                  height: e.nativeEvent.layout.height,
-                });
-              }}
-            >
-              <Pressable style={styles.pagePressInner} onPress={handlePageTap}>
-                {chapterHeader}
-                <Text style={[styles.emptyChapterText, { color: palette.secondary }]}>
-                  No readable text in this chapter.
-                </Text>
-                {chapterFooter}
-              </Pressable>
-            </ScrollView>
-          ) : currentPage ? (
-            <ScrollView
-              style={styles.pageInner}
-              contentContainerStyle={styles.pageInnerContent}
-              showsVerticalScrollIndicator={false}
-              onLayout={(e) => {
-                setContentWidth(e.nativeEvent.layout.width);
-                setViewport({
-                  width: e.nativeEvent.layout.width,
-                  height: e.nativeEvent.layout.height,
-                });
-              }}
-            >
-              <Pressable style={styles.pagePressInner} onPress={handlePageTap}>
-                {safePageIndex === 0 ? chapterHeader : null}
-                {paragraphs
-                  .slice(currentPage.startIndex, currentPage.endIndex + 1)
-                  .map((p, i) => renderParagraph(p, currentPage.startIndex + i))}
-                {safePageIndex === pages.length - 1 ? chapterFooter : null}
-              </Pressable>
-            </ScrollView>
-          ) : (
-            <View
-              style={styles.pageInner}
-              onLayout={(e) => {
-                setContentWidth(e.nativeEvent.layout.width);
-                setViewport({
-                  width: e.nativeEvent.layout.width,
-                  height: e.nativeEvent.layout.height,
-                });
-              }}
-            >
-              <View style={styles.pageLoadingCenter}>
-                <ActivityIndicator color={TOKENS.colors.brandOrange} />
-              </View>
-            </View>
-          )}
-          <Text
-            style={[
-              styles.pageCounter,
-              {
-                color: palette.secondary,
-                bottom: Math.max(insets.bottom + 4, 6),
-              },
-            ]}
-          >
-            {safePageIndex + 1} / {Math.max(1, pages.length)}
-          </Text>
-          {measurementLayer}
-        </View>
+        <ReaderPagingStage
+          chapterKey={chapter.id}
+          pageIndex={safePageIndex}
+          pageCount={pages.length}
+          isReady={paragraphs.length === 0 || Boolean(currentPage)}
+          isEmptyChapter={paragraphs.length === 0}
+          hasPrevChapter={Boolean(chapter.prevChapterId)}
+          hasNextChapter={Boolean(chapter.nextChapterId)}
+          chapterUnitLabel={chapter.source === "ao3" ? "Chapter" : "Part"}
+          theme={theme}
+          oledNight={oledNight}
+          palette={palette}
+          horizontalPaddingLeft={horizontalMargin + insets.left}
+          horizontalPaddingRight={horizontalMargin + insets.right}
+          topPadding={pagePadTop}
+          bottomInset={insets.bottom}
+          chromeVisible={chromeVisible}
+          edgeTapsEnabled={pagingEdgeTaps}
+          renderPageContent={renderPagingPageContent}
+          renderEmptyContent={renderPagingEmptyContent}
+          measurementLayer={measurementLayer}
+          onViewportLayout={handlePagingViewportLayout}
+          onPageChange={(nextIdx) =>
+            setPageIndex(clampPageIndex(nextIdx, pages.length))
+          }
+          onNavigateChapter={(dir) =>
+            goToChapter(
+              dir === "next" ? chapter.nextChapterId : chapter.prevChapterId,
+            )
+          }
+          onToggleChrome={toggleChrome}
+          onDismissChrome={() => setChromeVisible(false)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
       ) : (
         <View style={styles.scrollWrap}>
           <ScrollView
@@ -2022,34 +1946,11 @@ const styles = StyleSheet.create({
     textAlign: "center",
     paddingVertical: 24,
   },
-  pageContainer: {
-    flex: 1,
-  },
-  pageInner: {
-    flex: 1,
-  },
-  pageInnerContent: {
-    flexGrow: 1,
-  },
-  pagePressInner: {
-    flexGrow: 1,
-    width: "100%",
-  },
-  pageLoadingCenter: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   measureLayer: {
     position: "absolute",
     top: 0,
     left: -10000,
     opacity: 0,
-  },
-  pageCounter: {
-    position: "absolute",
-    alignSelf: "center",
-    fontSize: 10,
   },
   autoScrollBar: {
     position: "absolute",

@@ -82,6 +82,7 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
   const useSystemBrightness = useReaderStore((s) => s.useSystemBrightness);
   const brightness = useReaderStore((s) => s.brightness);
   const readingMode = useReaderStore((s) => s.readingMode);
+  const pagingEdgeTaps = useReaderStore((s) => s.pagingEdgeTaps);
   const showInlineComments = useReaderStore((s) => s.showInlineComments);
   const autoExpandNotes = useReaderStore((s) => s.autoExpandNotes);
 
@@ -97,6 +98,7 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
   const setUseSystemBrightness = useReaderStore((s) => s.setUseSystemBrightness);
   const setBrightness = useReaderStore((s) => s.setBrightness);
   const setReadingMode = useReaderStore((s) => s.setReadingMode);
+  const setPagingEdgeTaps = useReaderStore((s) => s.setPagingEdgeTaps);
   const setShowInlineComments = useReaderStore((s) => s.setShowInlineComments);
   const setAutoExpandNotes = useReaderStore((s) => s.setAutoExpandNotes);
   const resetDefaults = useReaderStore((s) => s.resetDefaults);
@@ -425,6 +427,19 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
                 );
               })}
             </View>
+            {readingMode === "paging" ? (
+              <>
+                <CheckboxRow
+                  label="Tap screen edges to turn pages"
+                  checked={pagingEdgeTaps}
+                  onToggle={() => setPagingEdgeTaps(!pagingEdgeTaps)}
+                  surface={surface}
+                />
+                <Text style={[styles.modeHint, { color: surface.textSecondary }]}>
+                  Swipe horizontally or use the bottom arrows anytime. Tapping the page opens reader options.
+                </Text>
+              </>
+            ) : null}
 
             <Text style={[styles.sectionLabel, { color: surface.textSecondary }]}>
               READING OPTIONS
@@ -715,6 +730,12 @@ const styles = StyleSheet.create({
     borderRadius: TOKENS.radius.button,
     borderWidth: 1,
     alignItems: "center",
+  },
+  modeHint: {
+    fontSize: 11,
+    lineHeight: 15,
+    marginTop: 4,
+    paddingLeft: 24,
   },
   resetButton: {
     marginTop: 22,

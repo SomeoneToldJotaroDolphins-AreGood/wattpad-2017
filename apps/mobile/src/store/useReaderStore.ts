@@ -43,6 +43,7 @@ export interface ReaderSettingsState extends ReaderSettingsValues {
   setUseSystemBrightness: (useSystemBrightness: boolean) => void;
   setBrightness: (brightness: number) => void;
   setReadingMode: (mode: ReaderMode) => void;
+  setPagingEdgeTaps: (pagingEdgeTaps: boolean) => void;
   setShowInlineComments: (showInlineComments: boolean) => void;
   setAutoExpandNotes: (autoExpandNotes: boolean) => void;
   setAutoScrollSpeed: (speed: number) => void;
@@ -65,6 +66,7 @@ function toValues(state: ReaderSettingsValues): ReaderSettingsValues {
     useSystemBrightness: state.useSystemBrightness,
     brightness: state.brightness,
     readingMode: state.readingMode,
+    pagingEdgeTaps: state.pagingEdgeTaps,
     showInlineComments: state.showInlineComments,
     autoExpandNotes: state.autoExpandNotes,
     autoScrollSpeed: state.autoScrollSpeed,
@@ -131,6 +133,7 @@ export const useReaderStore = create<ReaderSettingsState>((set, get) => {
         brightness: Math.max(0.1, Math.min(1, brightness)),
       }),
     setReadingMode: (readingMode) => update({ readingMode }),
+    setPagingEdgeTaps: (pagingEdgeTaps) => update({ pagingEdgeTaps }),
     setShowInlineComments: (showInlineComments) =>
       update({ showInlineComments }),
     setAutoExpandNotes: (autoExpandNotes) => update({ autoExpandNotes }),
