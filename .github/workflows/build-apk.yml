@@ -13,10 +13,10 @@ on:
       architectures:
         description: Target Android ABIs
         type: choice
-        default: arm64-v8a,armeabi-v7a
+        default: arm64-v8a
         options:
-          - arm64-v8a,armeabi-v7a
           - arm64-v8a
+          - arm64-v8a,armeabi-v7a
           - armeabi-v7a,arm64-v8a,x86,x86_64
       publish_release:
         description: Also upload the APK to a GitHub Release
@@ -51,44 +51,13 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Gradle caching
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Install Android SDK 37 & Build Tools 37.0.0
-        run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER=""
-          if [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          elif command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          else
-            echo "ERROR: sdkmanager not found on runner" >&2
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "build-tools;37.0.0"
-          "$SDKMANAGER" "platforms;android-37.0" || "$SDKMANAGER" "platforms;android-37"
-
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build shared workspace package
-        run: pnpm --filter @wattpad2017/shared build
-
       - name: Resolve build metadata
         id: meta
         env:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_ARCHS: ${{ inputs.architectures }}
         run: |
+          set -euo pipefail
           VERSION="$(node -p "require('./apps/mobile/app.json').expo.version")"
           BUILD_TYPE="${INPUT_BUILD_TYPE:-release}"
           if [ "$BUILD_TYPE" = "debug" ]; then
@@ -114,16 +83,159 @@ jobs:
             echo "apk_name=$APK_NAME"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check preinstalled Android SDK components
+        id: sdk-check
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          HAS_SDK_37=false
+          if [ -d "$SDK/build-tools/37.0.0" ] && { [ -d "$SDK/platforms/android-37.0" ] || [ -d "$SDK/platforms/android-37" ]; }; then
+            HAS_SDK_37=true
+          fi
+          HAS_NDK=false
+          if [ -d "$SDK/ndk/27.1.12297006" ]; then
+            HAS_NDK=true
+          fi
+          {
+            echo "sdk_dir=$SDK"
+            echo "has_sdk_37=$HAS_SDK_37"
+            echo "has_ndk=$HAS_NDK"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache Android SDK 37 & Build Tools
+        if: steps.sdk-check.outputs.has_sdk_37 == 'false'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.sdk-check.outputs.sdk_dir }}/platforms/android-37*
+            ${{ steps.sdk-check.outputs.sdk_dir }}/build-tools/37.0.0
+            ${{ steps.sdk-check.outputs.sdk_dir }}/licenses
+          key: android-sdk-${{ runner.os }}-37-bt37.0.0-v1
+
+      - name: Cache Android NDK 27.1.12297006
+        if: steps.sdk-check.outputs.has_ndk == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.sdk-check.outputs.sdk_dir }}/ndk/27.1.12297006
+          key: android-ndk-${{ runner.os }}-27.1.12297006-v1
+
+      - name: Install missing Android SDK / NDK components
+        env:
+          SDK: ${{ steps.sdk-check.outputs.sdk_dir }}
+        run: |
+          set -euo pipefail
+          NEED_BUILD_TOOLS=false
+          NEED_PLATFORM=false
+          NEED_NDK=false
+
+          if [ ! -d "$SDK/build-tools/37.0.0" ]; then
+            NEED_BUILD_TOOLS=true
+          fi
+          if [ ! -d "$SDK/platforms/android-37.0" ] && [ ! -d "$SDK/platforms/android-37" ]; then
+            NEED_PLATFORM=true
+          fi
+          if [ ! -d "$SDK/ndk/27.1.12297006" ]; then
+            NEED_NDK=true
+          fi
+
+          if [ "$NEED_BUILD_TOOLS" = "false" ] && [ "$NEED_PLATFORM" = "false" ] && [ "$NEED_NDK" = "false" ]; then
+            echo "Android SDK 37, Build Tools 37.0.0, and NDK 27.1.12297006 already available."
+            exit 0
+          fi
+
+          SDKMANAGER=""
+          if [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          else
+            echo "ERROR: sdkmanager not found on runner" >&2
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          PKGS=()
+          if [ "$NEED_BUILD_TOOLS" = "true" ]; then
+            PKGS+=("build-tools;37.0.0")
+          fi
+          if [ "$NEED_NDK" = "true" ]; then
+            PKGS+=("ndk;27.1.12297006")
+          fi
+
+          if [ "$NEED_PLATFORM" = "true" ]; then
+            "$SDKMANAGER" "${PKGS[@]}" "platforms;android-37.0" || "$SDKMANAGER" "${PKGS[@]}" "platforms;android-37"
+          else
+            "$SDKMANAGER" "${PKGS[@]}"
+          fi
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Build shared workspace package
+        run: pnpm --filter @wattpad2017/shared build
+
+      - name: Set up ccache
+        run: |
+          set -euo pipefail
+          if ! command -v ccache >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ccache
+          fi
+          ccache --version
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-android-${{ runner.os }}-${{ steps.meta.outputs.build_type }}-${{ steps.meta.outputs.archs }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/android/gradle.properties') }}
+          restore-keys: |
+            ccache-android-${{ runner.os }}-${{ steps.meta.outputs.build_type }}-${{ steps.meta.outputs.archs }}-
+            ccache-android-${{ runner.os }}-
+
+      - name: Cache Metro bundler transforms
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/metro-cache
+          key: metro-android-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/babel.config.js', 'apps/mobile/metro.config.js') }}
+          restore-keys: metro-android-${{ runner.os }}-
+
       - name: Build Android APK
         working-directory: apps/mobile/android
         env:
           EXPO_PUBLIC_WATTPAD_PROXY_URL: ${{ vars.EXPO_PUBLIC_WATTPAD_PROXY_URL }}
+          EXPO_METRO_CACHE_OUTPUT_DIR: ${{ runner.temp }}/metro-cache
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPRESS: 'true'
+          CCACHE_COMPRESSLEVEL: '6'
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+          CCACHE_NOHASHDIR: 'true'
+          CCACHE_BASEDIR: ${{ github.workspace }}
         run: |
+          set -euo pipefail
+          export CCACHE_BIN="$(command -v ccache)"
+          ccache -z
           chmod +x gradlew
           ./gradlew "${{ steps.meta.outputs.gradle_task }}" \
             --no-daemon \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+            --build-cache \
+            --parallel \
+            --no-watch-fs \
+            --init-script "${{ github.workspace }}/.github/gradle/ccache.init.gradle" \
+            -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvm.options="-Xmx1536m" \
             -PreactNativeArchitectures="${{ steps.meta.outputs.archs }}"
+          ccache -s
 
       - name: Stage APK with friendly filename
         env:
@@ -145,6 +257,7 @@ jobs:
           name: ${{ steps.meta.outputs.apk_name }}
           path: dist-apk/${{ steps.meta.outputs.apk_name }}
           retention-days: 30
+          compression-level: 0
           if-no-files-found: error
 
       - name: Publish GitHub Release
