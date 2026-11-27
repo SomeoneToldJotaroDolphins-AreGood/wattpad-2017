@@ -19,6 +19,7 @@ import {
   parseDirectWorkInput,
 } from "../utils/format";
 import { resolveCoverUri, toStoredCoverPath } from "../utils/coverPath";
+import { handleWattpadProxyRequest } from "../../../../infra/wattpad-proxy/src/index.js";
 
 describe("2017 design tokens & formatting", () => {
   it("matches strict 2017 Wattpad visual geometry and colors", () => {
@@ -796,5 +797,166 @@ describe("coverPath sandbox-safe cover persistence", () => {
     assert.equal(resolveCoverUri("covers/../secret.txt", docDir), null);
     assert.equal(resolveCoverUri("https://img.wattpad.com/1.jpg", docDir), null);
     assert.equal(resolveCoverUri(null, docDir), null);
+  });
+});
+
+describe("Wattpad fallback proxy & DirectClient media routing", () => {
+  it("routes img.wattpad.com via proxy only when fallback is active, and isolates AO3 & cookies", async () => {
+    const seenRequests: Array<{ url: string; cookie: string | null }> = [];
+    const fallbackChanges: boolean[] = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenRequests.push({ url, cookie: headers.get("cookie") });
+
+      if (url.startsWith("https://www.wattpad.com/api/v3/stories/")) {
+        throw new TypeError(
+          "javax.net.ssl.SSLHandshakeException: Trust anchor for certification path not found.",
+        );
+      }
+
+      if (url.startsWith("https://wp-proxy.example.workers.dev/proxy?url=")) {
+        return new Response(
+          JSON.stringify({
+            id: "123",
+            title: "WP Proxied",
+            cover: "https://img.wattpad.com/cover/123.jpg",
+            user: { name: "author", username: "author" },
+            parts: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        `<div id="workskin">
+          <div class="preface group">
+            <h2 class="title heading">AO3 Work</h2>
+            <h3 class="byline heading"><a rel="author" href="/users/ao3_auth">ao3_auth</a></h3>
+          </div>
+          <dl class="work meta group"><dd class="language">English</dd></dl>
+          <dl class="stats"><dd class="chapters">1/1</dd><dd class="kudos">5</dd><dd class="hits">10</dd></dl>
+        </div>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    };
+
+    const client = new DirectClient({
+      getAo3Cookie: () => "_otwarchive_session=secret_cookie",
+      getWattpadProxyUrl: () => "https://wp-proxy.example.workers.dev",
+      onWattpadProxyFallbackChange: (active) => fallbackChanges.push(active),
+      fetchImpl: mockFetch,
+      ao3MinDelayMs: 0,
+    });
+
+    // Before fallback activates, Wattpad cover URLs remain direct.
+    assert.deepEqual(
+      client.getMediaRequest("https://img.wattpad.com/cover/123.jpg"),
+      {
+        uri: "https://img.wattpad.com/cover/123.jpg",
+        headers: {},
+      },
+    );
+
+    const wpWork = await client.getWork("wattpad", "123");
+    assert.equal(wpWork.title, "WP Proxied");
+    assert.deepEqual(fallbackChanges, [true]);
+
+    // Once fallback is active, img.wattpad.com routes through the proxy.
+    assert.deepEqual(
+      client.getMediaRequest("https://img.wattpad.com/cover/123.jpg"),
+      {
+        uri: "https://wp-proxy.example.workers.dev/proxy?url=https%3A%2F%2Fimg.wattpad.com%2Fcover%2F123.jpg",
+        headers: {},
+      },
+    );
+
+    // Local file:// URIs and non-Wattpad/AO3 URLs are never proxied.
+    assert.deepEqual(client.getMediaRequest("file:///covers/wp_123.img"), {
+      uri: "file:///covers/wp_123.img",
+      headers: {},
+    });
+    assert.deepEqual(
+      client.getMediaRequest("https://archiveofourown.org/images/icon.png"),
+      {
+        uri: "https://archiveofourown.org/images/icon.png",
+        headers: {},
+      },
+    );
+
+    // AO3 continues going directly to archiveofourown.org with the user cookie,
+    // while Wattpad proxy requests never receive the AO3 cookie.
+    await client.getWork("ao3", "456");
+    const proxyReq = seenRequests.find((r) =>
+      r.url.startsWith("https://wp-proxy.example.workers.dev/"),
+    );
+    const ao3Req = seenRequests.find((r) =>
+      r.url.startsWith("https://archiveofourown.org/"),
+    );
+    assert.ok(proxyReq);
+    assert.equal(proxyReq.cookie, null);
+    assert.ok(ao3Req);
+    assert.equal(ao3Req.cookie, "_otwarchive_session=secret_cookie");
+  });
+
+  it("validates Cloudflare Worker /health, allowlisted Wattpad hosts, redirect safety, and header stripping", async () => {
+    const healthRes = await handleWattpadProxyRequest(
+      new Request("https://worker.example/health"),
+    );
+    assert.equal(healthRes.status, 200);
+    assert.deepEqual(await healthRes.json(), {
+      ok: true,
+      service: "wattpad2017-proxy",
+    });
+
+    const forbiddenHostRes = await handleWattpadProxyRequest(
+      new Request(
+        "https://worker.example/proxy?url=" +
+          encodeURIComponent("https://archiveofourown.org/works/1"),
+      ),
+    );
+    assert.equal(forbiddenHostRes.status, 403);
+
+    let seenHeaders: Headers | null = null;
+    const validRes = await handleWattpadProxyRequest(
+      new Request(
+        "https://worker.example/proxy?url=" +
+          encodeURIComponent("https://api.wattpad.com/v4/stories?limit=5"),
+        {
+          headers: {
+            Accept: "application/json",
+            Cookie: "_otwarchive_session=must_strip",
+            Authorization: "Bearer secret",
+          },
+        },
+      ),
+      async (_input, init) => {
+        seenHeaders = new Headers(init?.headers);
+        return new Response(JSON.stringify({ stories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    );
+    assert.equal(validRes.status, 200);
+    assert.equal(seenHeaders!.get("cookie"), null);
+    assert.equal(seenHeaders!.get("authorization"), null);
+    assert.equal(seenHeaders!.get("accept"), "application/json");
+    assert.equal(validRes.headers.get("cache-control"), "no-store");
+
+    // Cross-host redirects outside Wattpad allowlist must be blocked with 403.
+    const badRedirectRes = await handleWattpadProxyRequest(
+      new Request(
+        "https://worker.example/proxy?url=" +
+          encodeURIComponent("https://www.wattpad.com/api/v3/stories/1"),
+      ),
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://evil.example/steal" },
+        }),
+    );
+    assert.equal(badRedirectRes.status, 403);
   });
 });

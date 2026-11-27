@@ -41,6 +41,7 @@
       "expo-router",
       "expo-sqlite",
       "expo-secure-store",
+      "./plugins/withNetworkSecurityConfig",
       [
         "expo-build-properties",
         {

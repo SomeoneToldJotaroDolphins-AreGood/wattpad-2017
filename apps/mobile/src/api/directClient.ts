@@ -16,6 +16,11 @@ import { Ao3Adapter } from "./ao3";
 import { UpstreamError } from "./errors";
 import { PoliteRateLimiter, type FetchLike } from "./rateLimiter";
 import { WattpadAdapter } from "./wattpad";
+import {
+  buildWattpadProxyUrl,
+  isAllowedWattpadUrl,
+  normalizeProxyBaseUrl,
+} from "./wattpadProxy";
 
 export { UpstreamError } from "./errors";
 
@@ -53,6 +58,8 @@ function createAbortError(): Error {
 
 export interface DirectClientOptions {
   getAo3Cookie?: () => string | undefined;
+  getWattpadProxyUrl?: () => string | undefined;
+  onWattpadProxyFallbackChange?: (active: boolean) => void;
   wattpad?: WattpadAdapter;
   ao3?: Ao3Adapter;
   fetchImpl?: FetchLike;
@@ -64,13 +71,21 @@ export interface DirectClientOptions {
  */
 export class DirectClient {
   private readonly getAo3Cookie?: () => string | undefined;
+  private readonly getWattpadProxyUrl?: () => string | undefined;
   private readonly wattpad: WattpadAdapter;
   private readonly ao3: Ao3Adapter;
 
   constructor(options: DirectClientOptions = {}) {
     this.getAo3Cookie = options.getAo3Cookie;
+    this.getWattpadProxyUrl = options.getWattpadProxyUrl;
     const fetchFn = options.fetchImpl ?? fetch;
-    this.wattpad = options.wattpad ?? new WattpadAdapter({ fetchFn });
+    this.wattpad =
+      options.wattpad ??
+      new WattpadAdapter({
+        fetchFn,
+        getProxyBaseUrl: options.getWattpadProxyUrl,
+        onProxyFallbackChange: options.onWattpadProxyFallbackChange,
+      });
     this.ao3 =
       options.ao3 ??
       new Ao3Adapter({
@@ -87,6 +102,16 @@ export class DirectClient {
   } | null {
     const uri = resolveDirectMediaUrl(rawUrl);
     if (!uri) return null;
+    if (
+      !uri.startsWith("file://") &&
+      this.wattpad.isProxyFallbackActive() &&
+      isAllowedWattpadUrl(uri)
+    ) {
+      const proxyBase = normalizeProxyBaseUrl(this.getWattpadProxyUrl?.());
+      if (proxyBase) {
+        return { uri: buildWattpadProxyUrl(proxyBase, uri), headers: {} };
+      }
+    }
     return { uri, headers: {} };
   }
 

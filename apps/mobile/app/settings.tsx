@@ -17,6 +17,10 @@ import * as Sharing from "expo-sharing";
 import * as DocumentPicker from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import { AppHeader } from "../src/components/AppHeader";
+import {
+  getDefaultWattpadProxyUrl,
+  normalizeProxyBaseUrl,
+} from "../src/api/wattpadProxy";
 import { useConfigStore } from "../src/store/useConfigStore";
 import {
   exportLibraryBackup,
@@ -33,18 +37,28 @@ export default function SettingsScreen() {
 
   const storedCookie = useConfigStore((s) => s.ao3Cookie);
   const storedName = useConfigStore((s) => s.displayName);
+  const storedProxyUrl = useConfigStore((s) => s.wattpadProxyUrl);
   const setAo3Cookie = useConfigStore((s) => s.setAo3Cookie);
   const setDisplayName = useConfigStore((s) => s.setDisplayName);
+  const setWattpadProxyUrl = useConfigStore((s) => s.setWattpadProxyUrl);
+
+  const defaultProxyUrl = getDefaultWattpadProxyUrl();
 
   const [cookie, setCookie] = useState(storedCookie);
   const [displayName, setDisplayNameLocal] = useState(storedName);
+  const [proxyUrl, setProxyUrl] = useState(storedProxyUrl);
+  const [proxyTestMsg, setProxyTestMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [cacheSize, setCacheSize] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     setCookie(storedCookie);
     setDisplayNameLocal(storedName);
-  }, [storedCookie, storedName]);
+    setProxyUrl(storedProxyUrl);
+  }, [storedCookie, storedName, storedProxyUrl]);
 
   const refreshCacheSize = useCallback(() => {
     void getCoverCacheSize()
@@ -79,6 +93,80 @@ export default function SettingsScreen() {
       setBusy(null);
     }
   }, [displayName, setDisplayName]);
+
+  const handleSaveProxy = useCallback(async () => {
+    const trimmed = proxyUrl.trim();
+    const normalized = trimmed ? normalizeProxyBaseUrl(trimmed) : "";
+    if (trimmed && !normalized) {
+      Alert.alert(
+        "Invalid Proxy URL",
+        "Enter a valid https:// base URL (for example, https://wattpad2017-proxy.example.workers.dev).",
+      );
+      return;
+    }
+
+    setBusy("proxy");
+    try {
+      const value = normalized ?? "";
+      await setWattpadProxyUrl(value);
+      setProxyUrl(value);
+      setProxyTestMsg(null);
+      Alert.alert(
+        "Saved",
+        value
+          ? "Wattpad fallback proxy URL saved. It will only be used when direct Wattpad connections fail."
+          : defaultProxyUrl
+            ? "Custom proxy override cleared. Using the built-in fallback proxy."
+            : "Wattpad fallback proxy URL cleared.",
+      );
+    } catch {
+      Alert.alert("Could not save", "Secure storage is unavailable.");
+    } finally {
+      setBusy(null);
+    }
+  }, [proxyUrl, setWattpadProxyUrl, defaultProxyUrl]);
+
+  const handleTestProxy = useCallback(async () => {
+    const effective = normalizeProxyBaseUrl(proxyUrl.trim() || defaultProxyUrl);
+    if (!effective) {
+      setProxyTestMsg({
+        ok: false,
+        text: "Enter a valid https:// proxy URL first.",
+      });
+      return;
+    }
+
+    setBusy("proxy-test");
+    setProxyTestMsg(null);
+    try {
+      const res = await fetch(`${effective}/health`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        setProxyTestMsg({
+          ok: false,
+          text: `Proxy responded with HTTP ${res.status}.`,
+        });
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+      if (data && data.ok === true) {
+        setProxyTestMsg({ ok: true, text: "Proxy reachable and healthy." });
+      } else {
+        setProxyTestMsg({
+          ok: false,
+          text: "Unexpected response from proxy /health endpoint.",
+        });
+      }
+    } catch (err) {
+      setProxyTestMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : "Could not reach proxy.",
+      });
+    } finally {
+      setBusy(null);
+    }
+  }, [proxyUrl, defaultProxyUrl]);
 
   const handleClearCache = useCallback(() => {
     Alert.alert(
@@ -236,6 +324,73 @@ export default function SettingsScreen() {
             <Text style={styles.helpText}>
               Only needed for archive-locked AO3 works. Stored in the device
               keychain and sent directly to archiveofourown.org only.
+            </Text>
+          </View>
+
+          <Text style={styles.sectionLabel}>WATTPAD FALLBACK PROXY (OPTIONAL)</Text>
+          <View style={styles.group}>
+            <Text style={styles.fieldLabel}>Fallback Proxy Base URL</Text>
+            <TextInput
+              style={styles.input}
+              value={proxyUrl}
+              onChangeText={(text) => {
+                setProxyUrl(text);
+                if (proxyTestMsg) setProxyTestMsg(null);
+              }}
+              placeholder={defaultProxyUrl ?? "https://your-worker.workers.dev"}
+              placeholderTextColor={TOKENS.colors.textMuted}
+              accessibilityLabel="Wattpad fallback proxy URL"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+            <View style={styles.hairline} />
+            <View style={styles.buttonRow}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.primaryButton,
+                  pressed && styles.primaryButtonPressed,
+                ]}
+                onPress={() => void handleSaveProxy()}
+                disabled={busy === "proxy"}
+                accessibilityRole="button"
+              >
+                <Text style={styles.primaryButtonLabel}>SAVE</Text>
+              </Pressable>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  pressed && styles.secondaryButtonPressed,
+                ]}
+                onPress={() => void handleTestProxy()}
+                disabled={busy === "proxy-test"}
+                accessibilityRole="button"
+              >
+                {busy === "proxy-test" ? (
+                  <ActivityIndicator size="small" color={TOKENS.colors.brandOrange} />
+                ) : (
+                  <Text style={styles.secondaryButtonLabel}>TEST</Text>
+                )}
+              </Pressable>
+            </View>
+            {proxyTestMsg ? (
+              <Text
+                style={[
+                  styles.connectionMessage,
+                  {
+                    color: proxyTestMsg.ok
+                      ? TOKENS.colors.tealDark
+                      : TOKENS.colors.ao3Crimson,
+                  },
+                ]}
+              >
+                {proxyTestMsg.text}
+              </Text>
+            ) : null}
+            <Text style={styles.helpText}>
+              Used automatically only when direct connections to wattpad.com fail
+              (for example, ISP or BTK blocks). AO3 traffic and cookies never pass
+              through this proxy.
             </Text>
           </View>
 

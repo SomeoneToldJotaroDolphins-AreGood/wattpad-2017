@@ -9,6 +9,7 @@ const KEYS = {
   displayName: "wattpad2017_display_name",
   pinnedFandoms: "wattpad2017_pinned_fandoms",
   recentSearches: "wattpad2017_recent_searches",
+  wattpadProxyUrl: "wattpad2017_wattpad_proxy_url",
 } as const;
 
 const DEFAULT_PINNED_FANDOMS: string[] = [
@@ -61,6 +62,7 @@ export interface ConfigState {
   displayName: string;
   pinnedFandoms: string[];
   recentSearches: string[];
+  wattpadProxyUrl: string;
   libraryViewMode: LibraryViewMode;
   librarySort: LibrarySort;
   unreadUpdatesCount: number;
@@ -70,6 +72,8 @@ export interface ConfigState {
   hydrate: () => Promise<void>;
   setAo3Cookie: (cookie: string) => Promise<void>;
   setDisplayName: (name: string) => Promise<void>;
+  setWattpadProxyUrl: (url: string) => Promise<void>;
+  bumpConfigVersion: () => void;
   addPinnedFandom: (fandom: string) => Promise<void>;
   removePinnedFandom: (fandom: string) => Promise<void>;
   addRecentSearch: (query: string) => Promise<void>;
@@ -85,6 +89,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   displayName: "Reader",
   pinnedFandoms: DEFAULT_PINNED_FANDOMS,
   recentSearches: [],
+  wattpadProxyUrl: "",
   libraryViewMode: "grid",
   librarySort: "lastRead",
   unreadUpdatesCount: 0,
@@ -92,12 +97,14 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   hydrated: false,
 
   hydrate: async () => {
-    const [ao3Cookie, displayName, pinnedRaw, recentRaw] = await Promise.all([
-      safeGetSecure(KEYS.ao3Cookie),
-      safeGetSecure(KEYS.displayName),
-      safeGetSecure(KEYS.pinnedFandoms),
-      safeGetSecure(KEYS.recentSearches),
-    ]);
+    const [ao3Cookie, displayName, pinnedRaw, recentRaw, wattpadProxyUrl] =
+      await Promise.all([
+        safeGetSecure(KEYS.ao3Cookie),
+        safeGetSecure(KEYS.displayName),
+        safeGetSecure(KEYS.pinnedFandoms),
+        safeGetSecure(KEYS.recentSearches),
+        safeGetSecure(KEYS.wattpadProxyUrl),
+      ]);
 
     const parsedFandoms = parseStringArray(pinnedRaw);
     const parsedRecent = parseStringArray(recentRaw);
@@ -107,6 +114,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       displayName: displayName || "Reader",
       pinnedFandoms: parsedFandoms ?? DEFAULT_PINNED_FANDOMS,
       recentSearches: parsedRecent ?? [],
+      wattpadProxyUrl,
       configVersion: state.configVersion + 1,
       hydrated: true,
     }));
@@ -125,6 +133,21 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     const clean = name.trim() || "Reader";
     await safeSetSecure(KEYS.displayName, clean);
     set({ displayName: clean });
+  },
+
+  setWattpadProxyUrl: async (url: string) => {
+    const clean = url.trim();
+    await safeSetSecure(KEYS.wattpadProxyUrl, clean);
+    set((state) => ({
+      wattpadProxyUrl: clean,
+      configVersion: state.configVersion + 1,
+    }));
+  },
+
+  bumpConfigVersion: () => {
+    set((state) => ({
+      configVersion: state.configVersion + 1,
+    }));
   },
 
   addPinnedFandom: async (fandom: string) => {

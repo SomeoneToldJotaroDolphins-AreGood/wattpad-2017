@@ -514,6 +514,157 @@ describe("WattpadAdapter", () => {
       ["wp:2"],
     );
   });
+
+  it("falls back to proxy on Android TLS CertPathValidatorException and sticks for session", async () => {
+    let proxyBase = "https://wp-proxy.example.workers.dev/";
+    const requestedUrls: string[] = [];
+    const fallbackEvents: boolean[] = [];
+
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.startsWith("https://wp-proxy.example.workers.dev/proxy?url=")) {
+        return new Response(
+          JSON.stringify({
+            id: "123",
+            title: "Proxied Story",
+            user: { name: "author" },
+            parts: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      throw new TypeError(
+        "javax.net.ssl.SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.",
+      );
+    };
+
+    const adapter = new WattpadAdapter({
+      fetchFn: mockFetch,
+      getProxyBaseUrl: () => proxyBase,
+      onProxyFallbackChange: (active) => fallbackEvents.push(active),
+      directTimeoutMs: 0,
+    });
+
+    const first = await adapter.getWork("123");
+    assert.equal(first.title, "Proxied Story");
+    assert.equal(adapter.isProxyFallbackActive(), true);
+    assert.deepEqual(fallbackEvents, [true]);
+    assert.equal(requestedUrls.length, 2);
+    assert.ok(requestedUrls[0]?.startsWith("https://www.wattpad.com/"));
+    assert.ok(
+      requestedUrls[1]?.startsWith(
+        "https://wp-proxy.example.workers.dev/proxy?url=",
+      ),
+    );
+
+    // Subsequent call goes straight to proxy without hitting blocked direct host again.
+    const second = await adapter.getWork("456");
+    assert.equal(second.title, "Proxied Story");
+    assert.equal(requestedUrls.length, 3);
+    assert.deepEqual(fallbackEvents, [true]);
+
+    // Changing proxy URL resets sticky fallback until needed again.
+    proxyBase = "https://wp-proxy-2.example.workers.dev";
+    assert.equal(adapter.isProxyFallbackActive(), false);
+    assert.deepEqual(fallbackEvents, [true, false]);
+  });
+
+  it("falls back to proxy when direct Wattpad response is an HTML block page", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.startsWith("https://wp-proxy.example.workers.dev/proxy?url=")) {
+        return new Response(
+          JSON.stringify({
+            stories: [{ id: "7", title: "Unblocked", user: { name: "a" } }],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("<html><body>Blocked by ISP</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    };
+
+    const adapter = new WattpadAdapter({
+      fetchFn: mockFetch,
+      getProxyBaseUrl: () => "https://wp-proxy.example.workers.dev",
+      directTimeoutMs: 0,
+    });
+
+    const result = await adapter.search({ source: "wattpad", q: "magic" });
+    assert.equal(result.items[0]?.title, "Unblocked");
+    assert.equal(adapter.isProxyFallbackActive(), true);
+    assert.equal(requestedUrls.length, 2);
+  });
+
+  it("formats TLS errors cleanly without raw stack traces when no proxy is configured", async () => {
+    const adapter = new WattpadAdapter({
+      fetchFn: async () => {
+        throw new Error(
+          "javax.net.ssl.SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.",
+        );
+      },
+      directTimeoutMs: 0,
+    });
+
+    await assert.rejects(
+      () => adapter.getWork("123"),
+      (err: unknown) =>
+        err instanceof UpstreamError &&
+        err.status === 502 &&
+        err.message.includes("Settings") &&
+        !err.message.includes("CertPathValidatorException"),
+    );
+  });
+
+  it("does not fall back to proxy on normal HTTP errors or caller aborts", async () => {
+    const requestedUrls: string[] = [];
+    const adapter404 = new WattpadAdapter({
+      fetchFn: async (input) => {
+        requestedUrls.push(String(input));
+        return new Response("Not Found", { status: 404 });
+      },
+      getProxyBaseUrl: () => "https://wp-proxy.example.workers.dev",
+      directTimeoutMs: 0,
+    });
+
+    await assert.rejects(
+      () => adapter404.getWork("999"),
+      (err: unknown) => err instanceof UpstreamError && err.status === 404,
+    );
+    assert.equal(requestedUrls.length, 1);
+    assert.equal(adapter404.isProxyFallbackActive(), false);
+
+    const controller = new AbortController();
+    controller.abort();
+    const abortUrls: string[] = [];
+    const adapterAbort = new WattpadAdapter({
+      fetchFn: async (input) => {
+        abortUrls.push(String(input));
+        const err = new Error("Request aborted");
+        err.name = "AbortError";
+        throw err;
+      },
+      getProxyBaseUrl: () => "https://wp-proxy.example.workers.dev",
+      directTimeoutMs: 0,
+    });
+
+    await assert.rejects(
+      () => adapterAbort.getWork("999", controller.signal),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    assert.equal(abortUrls.length, 1);
+    assert.equal(adapterAbort.isProxyFallbackActive(), false);
+  });
 });
 
 describe("Ao3Adapter (cheerio/slim)", () => {

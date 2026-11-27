@@ -15,6 +15,12 @@ import {
 } from "@wattpad2017/shared";
 import { parseRetryAfterHeaderSeconds, UpstreamError } from "./errors";
 import type { FetchLike } from "./rateLimiter";
+import {
+  buildWattpadProxyUrl,
+  formatWattpadConnectionError,
+  isWattpadNetworkOrTlsError,
+  normalizeProxyBaseUrl,
+} from "./wattpadProxy";
 
 const WATTPAD_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
@@ -44,6 +50,7 @@ const STORY_FIELDS = [
 ].join(",");
 
 const MAX_STORYTEXT_PAGES = 50;
+const DEFAULT_DIRECT_TIMEOUT_MS = 8000;
 
 const WATTPAD_LANGUAGE_IDS: Readonly<Record<string, string>> = {
   en: "1",
@@ -251,23 +258,181 @@ function normalizeWork(raw: RawWattpadStory): UnifiedWork | null {
 
 export interface WattpadAdapterOptions {
   fetchFn?: FetchLike;
+  getProxyBaseUrl?: () => string | undefined;
+  onProxyFallbackChange?: (active: boolean) => void;
+  directTimeoutMs?: number;
 }
 
 export class WattpadAdapter {
   private readonly fetchFn: FetchLike;
+  private readonly getProxyBaseUrl?: () => string | undefined;
+  private readonly onProxyFallbackChange?: (active: boolean) => void;
+  private readonly directTimeoutMs: number;
+  private proxyFallbackActive = false;
+  private lastProxyBaseUrl: string | undefined;
 
   constructor(options: WattpadAdapterOptions = {}) {
     this.fetchFn = options.fetchFn ?? fetch;
+    this.getProxyBaseUrl = options.getProxyBaseUrl;
+    this.onProxyFallbackChange = options.onProxyFallbackChange;
+    this.directTimeoutMs = options.directTimeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS;
+  }
+
+  private resolveProxyBaseUrl(): string | undefined {
+    const proxyBase = normalizeProxyBaseUrl(this.getProxyBaseUrl?.());
+    if (proxyBase !== this.lastProxyBaseUrl) {
+      this.lastProxyBaseUrl = proxyBase;
+      if (this.proxyFallbackActive) {
+        this.proxyFallbackActive = false;
+        this.onProxyFallbackChange?.(false);
+      }
+    }
+    return proxyBase;
+  }
+
+  isProxyFallbackActive(): boolean {
+    const proxyBase = this.resolveProxyBaseUrl();
+    return Boolean(proxyBase && this.proxyFallbackActive);
+  }
+
+  resetProxyFallback(): void {
+    if (this.proxyFallbackActive) {
+      this.proxyFallbackActive = false;
+      this.onProxyFallbackChange?.(false);
+    }
+  }
+
+  private activateProxyFallback(): void {
+    if (!this.proxyFallbackActive) {
+      this.proxyFallbackActive = true;
+      this.onProxyFallbackChange?.(true);
+    }
+  }
+
+  private async fetchWithOptionalTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+  ): Promise<Response> {
+    if (!timeoutMs || timeoutMs <= 0) {
+      return this.fetchFn(url, init);
+    }
+
+    const controller = new AbortController();
+    const externalSignal = init.signal;
+    if (externalSignal?.aborted) {
+      controller.abort();
+    }
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      return await this.fetchFn(url, { ...init, signal: controller.signal });
+    } catch (err) {
+      if (timedOut && !externalSignal?.aborted) {
+        throw new Error("Wattpad direct connection timed out");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
+  private async fetchViaProxy(
+    proxyBase: string,
+    targetUrl: string,
+    headers: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    try {
+      return await this.fetchFn(buildWattpadProxyUrl(proxyBase, targetUrl), {
+        headers: {
+          Accept: headers.Accept ?? "*/*",
+        },
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (isWattpadNetworkOrTlsError(err)) {
+        throw formatWattpadConnectionError(err, true);
+      }
+      throw err;
+    }
+  }
+
+  private async fetchWattpad(
+    targetUrl: string,
+    headers: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<{ response: Response; usedProxy: boolean; proxyBase?: string }> {
+    const proxyBase = this.resolveProxyBaseUrl();
+
+    if (proxyBase && this.proxyFallbackActive) {
+      const response = await this.fetchViaProxy(
+        proxyBase,
+        targetUrl,
+        headers,
+        signal,
+      );
+      return { response, usedProxy: true, proxyBase };
+    }
+
+    try {
+      const response = await this.fetchWithOptionalTimeout(
+        targetUrl,
+        { headers, signal },
+        proxyBase ? this.directTimeoutMs : 0,
+      );
+      return { response, usedProxy: false, proxyBase };
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (isWattpadNetworkOrTlsError(err)) {
+        if (proxyBase) {
+          const proxyResponse = await this.fetchViaProxy(
+            proxyBase,
+            targetUrl,
+            headers,
+            signal,
+          );
+          this.activateProxyFallback();
+          return { response: proxyResponse, usedProxy: true, proxyBase };
+        }
+        throw formatWattpadConnectionError(err, false);
+      }
+      throw err;
+    }
   }
 
   private async fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-    const response = await this.fetchFn(url, {
-      headers: {
-        "User-Agent": WATTPAD_USER_AGENT,
-        Accept: "application/json",
-      },
+    const headers = {
+      "User-Agent": WATTPAD_USER_AGENT,
+      Accept: "application/json",
+    };
+
+    let { response, usedProxy, proxyBase } = await this.fetchWattpad(
+      url,
+      headers,
       signal,
-    });
+    );
+
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!usedProxy && proxyBase && response.ok && contentType.includes("text/html")) {
+      await safeCancelBody(response);
+      this.activateProxyFallback();
+      response = await this.fetchViaProxy(proxyBase, url, headers, signal);
+      usedProxy = true;
+    }
 
     if (!response.ok) {
       const retryAfter = parseRetryAfterHeaderSeconds(
@@ -281,7 +446,32 @@ export class WattpadAdapter {
       );
     }
 
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch (err) {
+      if (!usedProxy && proxyBase && err instanceof SyntaxError) {
+        this.activateProxyFallback();
+        const proxyResponse = await this.fetchViaProxy(
+          proxyBase,
+          url,
+          headers,
+          signal,
+        );
+        if (!proxyResponse.ok) {
+          const retryAfter = parseRetryAfterHeaderSeconds(
+            proxyResponse.headers.get("retry-after"),
+          );
+          await safeCancelBody(proxyResponse);
+          throw new UpstreamError(
+            `Wattpad upstream error (${proxyResponse.status})`,
+            proxyResponse.status,
+            retryAfter,
+          );
+        }
+        return (await proxyResponse.json()) as T;
+      }
+      throw err;
+    }
   }
 
   async getWork(storyId: string, signal?: AbortSignal): Promise<UnifiedWork> {
@@ -343,13 +533,14 @@ export class WattpadAdapter {
 
     for (let page = 0; page < MAX_STORYTEXT_PAGES; page++) {
       const textUrl = `https://www.wattpad.com/apiv2/?m=storytext&id=${encodeURIComponent(chapterId)}&page=${page}`;
-      const response = await this.fetchFn(textUrl, {
-        headers: {
+      const { response } = await this.fetchWattpad(
+        textUrl,
+        {
           "User-Agent": WATTPAD_USER_AGENT,
           Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
         },
         signal,
-      });
+      );
 
       if (response.status === 402 || response.status === 403) {
         await safeCancelBody(response);
@@ -599,13 +790,14 @@ export class WattpadAdapter {
       : `https://www.wattpad.com/api/v3/story_parts/${encodeURIComponent(chapterId)}/comments?limit=30`;
 
     try {
-      const response = await this.fetchFn(url, {
-        headers: {
+      const { response } = await this.fetchWattpad(
+        url,
+        {
           "User-Agent": WATTPAD_USER_AGENT,
           Accept: "application/json",
         },
         signal,
-      });
+      );
 
       if (!response.ok) {
         await safeCancelBody(response);

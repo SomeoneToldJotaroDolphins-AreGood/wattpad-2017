@@ -116,6 +116,8 @@ jobs:
 
       - name: Build Android APK
         working-directory: apps/mobile/android
+        env:
+          EXPO_PUBLIC_WATTPAD_PROXY_URL: ${{ vars.EXPO_PUBLIC_WATTPAD_PROXY_URL }}
         run: |
           chmod +x gradlew
           ./gradlew "${{ steps.meta.outputs.gradle_task }}" \
