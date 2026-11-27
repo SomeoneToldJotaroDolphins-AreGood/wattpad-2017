@@ -93,6 +93,7 @@ export default function StoryDetailScreen() {
     null,
   );
   const downloadAbortRef = useRef<AbortController | null>(null);
+  const modalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadLocalState = useCallback(async () => {
     if (!workId) {
@@ -150,6 +151,7 @@ export default function StoryDetailScreen() {
   useEffect(() => {
     return () => {
       downloadAbortRef.current?.abort();
+      if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
     };
   }, []);
 
@@ -677,6 +679,19 @@ export default function StoryDetailScreen() {
         <View style={styles.metaRow}>
           <View
             style={[
+              styles.sourceBadge,
+              work.source === "ao3"
+                ? styles.sourceBadgeAo3
+                : styles.sourceBadgeWp,
+            ]}
+          >
+            <Text style={styles.sourceBadgeText}>
+              {work.source === "ao3" ? "AO3" : "WATTPAD"}
+            </Text>
+          </View>
+
+          <View
+            style={[
               styles.statusBadge,
               work.status === "completed"
                 ? styles.statusCompleted
@@ -890,7 +905,11 @@ export default function StoryDetailScreen() {
               accessibilityRole="button"
               onPress={() => {
                 setMenuOpen(false);
-                setTimeout(() => setListModalOpen(true), 180);
+                if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+                modalTimerRef.current = setTimeout(
+                  () => setListModalOpen(true),
+                  180,
+                );
               }}
             >
               <ListPlus size={18} color={TOKENS.colors.textPrimary} />
@@ -917,7 +936,7 @@ export default function StoryDetailScreen() {
                   accessibilityRole="button"
                   onPress={handleRemoveFromLibrary}
                 >
-                  <Trash2 size={18} color="#C62828" />
+                  <Trash2 size={18} color={TOKENS.colors.ao3Crimson} />
                   <Text style={[styles.menuRowText, styles.dangerText]}>
                     Remove from Library
                   </Text>
@@ -1163,16 +1182,33 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 14,
   },
+  sourceBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: TOKENS.radius.chip,
+  },
+  sourceBadgeWp: {
+    backgroundColor: TOKENS.colors.brandOrangeLink,
+  },
+  sourceBadgeAo3: {
+    backgroundColor: TOKENS.colors.ao3Crimson,
+  },
+  sourceBadgeText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    letterSpacing: 0.4,
+  },
   statusBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: TOKENS.radius.chip,
   },
   statusCompleted: {
-    backgroundColor: TOKENS.colors.completedTeal,
+    backgroundColor: TOKENS.colors.tealDark,
   },
   statusOngoing: {
-    backgroundColor: "#757575",
+    backgroundColor: "#5F5A54",
   },
   statusBadgeText: {
     fontSize: 11,

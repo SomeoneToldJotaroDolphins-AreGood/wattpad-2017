@@ -10,6 +10,7 @@ import {
   type UnifiedChapter,
   type UnifiedComment,
   type UnifiedWork,
+  type WattpadFilters,
 } from "@wattpad2017/shared";
 import { Ao3Adapter } from "./ao3";
 import { UpstreamError } from "./errors";
@@ -153,6 +154,7 @@ export class DirectClient {
     page?: number;
     limit?: number;
     ao3?: Ao3Filters;
+    wattpad?: WattpadFilters;
     signal?: AbortSignal;
   }): Promise<SearchResult> {
     const page = Math.max(params.page ?? 1, 1);
@@ -165,6 +167,9 @@ export class DirectClient {
       page,
       limit,
       ...(params.source !== "wattpad" && params.ao3 ? { ao3: params.ao3 } : {}),
+      ...(params.source !== "ao3" && params.wattpad
+        ? { wattpad: params.wattpad }
+        : {}),
     };
 
     if (params.source === "wattpad") {
@@ -189,10 +194,16 @@ export class DirectClient {
     let wpItems: UnifiedWork[] = [];
     let ao3Items: UnifiedWork[] = [];
     let hasMore = false;
+    let total = 0;
+    let hasTotal = false;
 
     if (wpSettled.status === "fulfilled") {
       wpItems = wpSettled.value.items;
       hasMore = hasMore || wpSettled.value.hasMore;
+      if (typeof wpSettled.value.total === "number") {
+        total += wpSettled.value.total;
+        hasTotal = true;
+      }
     } else {
       warnings.push("Wattpad search failed.");
     }
@@ -200,6 +211,10 @@ export class DirectClient {
     if (ao3Settled.status === "fulfilled") {
       ao3Items = ao3Settled.value.items;
       hasMore = hasMore || ao3Settled.value.hasMore;
+      if (typeof ao3Settled.value.total === "number") {
+        total += ao3Settled.value.total;
+        hasTotal = true;
+      }
     } else {
       warnings.push("AO3 search failed or rate-limited.");
     }
@@ -212,6 +227,7 @@ export class DirectClient {
       items: interleave(wpItems, ao3Items),
       page,
       hasMore,
+      ...(hasTotal && total > 0 ? { total } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     };
   }

@@ -26,7 +26,7 @@ import {
 } from "../../src/db/schema";
 import { useConfigStore } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
-import { computeReadingProgress } from "../../src/utils/format";
+import { normalizeProgressFraction } from "../../src/utils/format";
 
 type ProfileSubTab = "lists" | "recent";
 
@@ -198,18 +198,13 @@ export default function ProfileScreen() {
         ) : (
           <View style={styles.recentGrid}>
             {recent.map((record) => {
-              const progress = (() => {
-                if (!record.progress) return 0;
-                const raw = record.progress.percentComplete;
-                if (raw > 0) {
-                  const normalized = raw > 1 ? raw / 100 : raw;
-                  return Math.min(1, Math.max(0, normalized));
-                }
-                return computeReadingProgress(
-                  record.progress.chapterIndex,
-                  record.work.stats.parts || record.work.chapters.length,
-                );
-              })();
+              const progress = record.progress
+                ? normalizeProgressFraction(
+                    record.progress.percentComplete,
+                    record.progress.chapterIndex,
+                    record.work.stats.parts || record.work.chapters.length,
+                  )
+                : 0;
               return (
                 <Pressable
                   key={record.work.id}

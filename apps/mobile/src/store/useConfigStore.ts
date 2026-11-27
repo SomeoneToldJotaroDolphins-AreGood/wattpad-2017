@@ -8,6 +8,7 @@ const KEYS = {
   ao3Cookie: "wattpad2017_ao3_cookie",
   displayName: "wattpad2017_display_name",
   pinnedFandoms: "wattpad2017_pinned_fandoms",
+  recentSearches: "wattpad2017_recent_searches",
 } as const;
 
 const DEFAULT_PINNED_FANDOMS: string[] = [
@@ -59,6 +60,7 @@ export interface ConfigState {
   ao3Cookie: string;
   displayName: string;
   pinnedFandoms: string[];
+  recentSearches: string[];
   libraryViewMode: LibraryViewMode;
   librarySort: LibrarySort;
   unreadUpdatesCount: number;
@@ -70,6 +72,9 @@ export interface ConfigState {
   setDisplayName: (name: string) => Promise<void>;
   addPinnedFandom: (fandom: string) => Promise<void>;
   removePinnedFandom: (fandom: string) => Promise<void>;
+  addRecentSearch: (query: string) => Promise<void>;
+  removeRecentSearch: (query: string) => Promise<void>;
+  clearRecentSearches: () => Promise<void>;
   setLibraryViewMode: (mode: LibraryViewMode) => void;
   setLibrarySort: (sort: LibrarySort) => void;
   setUnreadUpdatesCount: (count: number) => void;
@@ -79,6 +84,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   ao3Cookie: "",
   displayName: "Reader",
   pinnedFandoms: DEFAULT_PINNED_FANDOMS,
+  recentSearches: [],
   libraryViewMode: "grid",
   librarySort: "lastRead",
   unreadUpdatesCount: 0,
@@ -86,18 +92,21 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   hydrated: false,
 
   hydrate: async () => {
-    const [ao3Cookie, displayName, pinnedRaw] = await Promise.all([
+    const [ao3Cookie, displayName, pinnedRaw, recentRaw] = await Promise.all([
       safeGetSecure(KEYS.ao3Cookie),
       safeGetSecure(KEYS.displayName),
       safeGetSecure(KEYS.pinnedFandoms),
+      safeGetSecure(KEYS.recentSearches),
     ]);
 
     const parsedFandoms = parseStringArray(pinnedRaw);
+    const parsedRecent = parseStringArray(recentRaw);
 
     set((state) => ({
       ao3Cookie,
       displayName: displayName || "Reader",
       pinnedFandoms: parsedFandoms ?? DEFAULT_PINNED_FANDOMS,
+      recentSearches: parsedRecent ?? [],
       configVersion: state.configVersion + 1,
       hydrated: true,
     }));
@@ -145,6 +154,34 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       return { pinnedFandoms: next };
     });
     await safeSetSecure(KEYS.pinnedFandoms, JSON.stringify(next));
+  },
+
+  addRecentSearch: async (query: string) => {
+    const clean = query.trim();
+    if (!clean) return;
+    let next: string[] = [];
+    set((state) => {
+      const filtered = state.recentSearches.filter(
+        (item) => item.toLowerCase() !== clean.toLowerCase(),
+      );
+      next = [clean, ...filtered].slice(0, 8);
+      return { recentSearches: next };
+    });
+    await safeSetSecure(KEYS.recentSearches, JSON.stringify(next));
+  },
+
+  removeRecentSearch: async (query: string) => {
+    let next: string[] = [];
+    set((state) => {
+      next = state.recentSearches.filter((item) => item !== query);
+      return { recentSearches: next };
+    });
+    await safeSetSecure(KEYS.recentSearches, JSON.stringify(next));
+  },
+
+  clearRecentSearches: async () => {
+    set({ recentSearches: [] });
+    await safeSetSecure(KEYS.recentSearches, "");
   },
 
   setLibraryViewMode: (libraryViewMode) => set({ libraryViewMode }),

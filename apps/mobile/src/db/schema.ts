@@ -487,7 +487,10 @@ export async function setWorkUnreadFlag(
 
 export async function removeWorkFromLibrary(workId: WorkId): Promise<void> {
   const db = await getDatabase();
-  await db.runAsync(`DELETE FROM works WHERE id = ?`, [workId]);
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(`DELETE FROM bookmarks WHERE work_id = ?`, [workId]);
+    await db.runAsync(`DELETE FROM works WHERE id = ?`, [workId]);
+  });
 }
 
 export async function saveChapter(chapter: UnifiedChapter): Promise<void> {

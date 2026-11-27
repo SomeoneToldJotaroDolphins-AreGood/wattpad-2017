@@ -5,6 +5,7 @@ import {
   sanitizeMediaUrl,
   splitIntoParagraphs,
   stripHtmlToText,
+  type Ao3Category,
   type Ao3Rating,
   type ChapterStub,
   type DiscoverResponse,
@@ -30,6 +31,15 @@ const AO3_RATING_IDS: Readonly<Record<Ao3Rating, string>> = {
   teen: "11",
   mature: "12",
   explicit: "13",
+};
+
+const AO3_CATEGORY_IDS: Readonly<Record<Ao3Category, string>> = {
+  gen: "21",
+  f_m: "22",
+  m_m: "23",
+  other: "24",
+  f_f: "116",
+  multi: "2246",
 };
 
 const AO3_WARNING_IDS: Readonly<Record<string, string>> = {
@@ -66,6 +76,22 @@ function parseCount(raw: string): number {
   if (!digits) return 0;
   const n = Number.parseInt(digits, 10);
   return Number.isFinite(n) ? n : 0;
+}
+
+function parseAo3TotalCount($: CheerioDoc): number | undefined {
+  let found: number | undefined;
+  $("h3.heading, h2.heading").each((_, el) => {
+    if (found !== undefined) return;
+    const text = $(el).text().replace(/\s+/g, " ").trim();
+    const ofMatch = /\bof\s+([\d,]+)\s+(?:Found|Works)\b/i.exec(text);
+    const leadMatch = /^([\d,]+)\s+(?:Found|Works)\b/i.exec(text);
+    const rawCount = ofMatch?.[1] ?? leadMatch?.[1];
+    if (rawCount) {
+      const n = parseCount(rawCount);
+      if (n > 0) found = n;
+    }
+  });
+  return found;
 }
 
 function parseChapterCounts(raw: string): {
@@ -525,6 +551,12 @@ export class Ao3Adapter {
         card.find("ul.required-tags span.complete-yes").length > 0;
       const isWipClass =
         card.find("ul.required-tags span.complete-no").length > 0;
+      const categoryAttr =
+        card.find("ul.required-tags span.category").first().attr("title") ?? "";
+      const categories = categoryAttr
+        .split(",")
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0 && !/^no category$/i.test(c));
 
       const hits = parseCount(card.find("dl.stats dd.hits").first().text());
       const kudos = parseCount(card.find("dl.stats dd.kudos").first().text());
@@ -569,6 +601,7 @@ export class Ao3Adapter {
           ...(relationships.length > 0 ? { relationships } : {}),
           ...(characters.length > 0 ? { characters } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
+          ...(categories.length > 0 ? { categories } : {}),
           freeform,
         },
         chapters: [],
@@ -585,28 +618,34 @@ export class Ao3Adapter {
     signal?: AbortSignal,
   ): Promise<SearchResult> {
     const page = Math.max(query.page ?? 1, 1);
+    const cleanTag = query.tag?.trim().replace(/^#+/, "") ?? "";
     const hasAdvancedFilters = Boolean(
-      query.ao3?.fandom ||
+      query.ao3?.fandom?.trim() ||
         query.ao3?.includeTags?.length ||
         query.ao3?.excludeTags?.length ||
+        query.ao3?.relationships?.length ||
+        query.ao3?.characters?.length ||
+        query.ao3?.categories?.length ||
         query.ao3?.rating ||
         query.ao3?.warnings?.length ||
         query.ao3?.completedOnly ||
+        query.ao3?.singleChapter ||
+        (query.ao3?.crossover && query.ao3.crossover !== "include") ||
+        (query.ao3?.minWords !== undefined && query.ao3.minWords > 0) ||
+        (query.ao3?.maxWords !== undefined && query.ao3.maxWords > 0) ||
+        query.ao3?.language?.trim() ||
         query.q?.trim() ||
         (query.sort && query.sort !== "relevance" && query.sort !== "updated"),
     );
 
-    let path: string;
-    if (query.tag?.trim() && !hasAdvancedFilters) {
-      const encodedTag = encodeAo3TagForPath(query.tag);
-      path = `/tags/${encodedTag}/works?page=${page}`;
-    } else {
+    const buildSearchUrl = (extraQuery?: string): string => {
       const params = new URLSearchParams();
       params.set("commit", "Search");
       params.set("page", String(page));
 
-      if (query.q?.trim()) {
-        params.set("work_search[query]", query.q.trim());
+      const qValue = extraQuery ?? query.q?.trim();
+      if (qValue) {
+        params.set("work_search[query]", qValue);
       }
       if (query.ao3?.fandom?.trim()) {
         params.set("work_search[fandom_names]", query.ao3.fandom.trim());
@@ -614,8 +653,20 @@ export class Ao3Adapter {
 
       // Generic tapped tags can be relationships, characters, warnings, or freeform —
       // AO3's other_tag_names matches all tag categories, while includeTags targets freeform.
-      if (query.tag?.trim()) {
-        params.set("work_search[other_tag_names]", query.tag.trim());
+      if (cleanTag && !extraQuery) {
+        params.set("work_search[other_tag_names]", cleanTag);
+      }
+      if (query.ao3?.relationships?.length) {
+        const rels = query.ao3.relationships.filter(Boolean);
+        if (rels.length > 0) {
+          params.set("work_search[relationship_names]", rels.join(","));
+        }
+      }
+      if (query.ao3?.characters?.length) {
+        const chars = query.ao3.characters.filter(Boolean);
+        if (chars.length > 0) {
+          params.set("work_search[character_names]", chars.join(","));
+        }
       }
       if (query.ao3?.includeTags?.length) {
         const freeform = query.ao3.includeTags.filter(Boolean);
@@ -632,6 +683,14 @@ export class Ao3Adapter {
       if (query.ao3?.rating) {
         params.set("work_search[rating_ids]", AO3_RATING_IDS[query.ao3.rating]);
       }
+      if (query.ao3?.categories?.length) {
+        for (const cat of query.ao3.categories) {
+          const catId = AO3_CATEGORY_IDS[cat];
+          if (catId) {
+            params.append("work_search[category_ids][]", catId);
+          }
+        }
+      }
       if (query.ao3?.warnings?.length) {
         for (const warning of query.ao3.warnings) {
           params.append(
@@ -643,16 +702,50 @@ export class Ao3Adapter {
       if (query.ao3?.completedOnly) {
         params.set("work_search[complete]", "T");
       }
+      if (query.ao3?.singleChapter) {
+        params.set("work_search[single_chapter]", "1");
+      }
+      if (query.ao3?.crossover === "exclude") {
+        params.set("work_search[crossover]", "F");
+      } else if (query.ao3?.crossover === "only") {
+        params.set("work_search[crossover]", "T");
+      }
+
+      const minW =
+        query.ao3?.minWords !== undefined &&
+        Number.isFinite(query.ao3.minWords) &&
+        query.ao3.minWords > 0
+          ? Math.floor(query.ao3.minWords)
+          : undefined;
+      const maxW =
+        query.ao3?.maxWords !== undefined &&
+        Number.isFinite(query.ao3.maxWords) &&
+        query.ao3.maxWords > 0
+          ? Math.floor(query.ao3.maxWords)
+          : undefined;
+      if (minW && maxW) {
+        params.set("work_search[word_count]", `${minW}-${maxW}`);
+      } else if (minW) {
+        params.set("work_search[word_count]", `>${minW}`);
+      } else if (maxW) {
+        params.set("work_search[word_count]", `<${maxW}`);
+      }
+
+      if (query.ao3?.language?.trim()) {
+        params.set("work_search[language_id]", query.ao3.language.trim());
+      }
 
       const sortColumnMap: Partial<
         Record<NonNullable<SearchQuery["sort"]>, string>
       > = {
         votes: "kudos_count",
         hot: "kudos_count",
+        bookmarks: "bookmarks_count",
         reads: "hits",
         updated: "revised_at",
         new: "created_at",
         words: "word_count",
+        ...(qValue ? { relevance: "_score" } : {}),
       };
       const sortColumn = query.sort ? sortColumnMap[query.sort] : undefined;
       if (sortColumn) {
@@ -660,18 +753,40 @@ export class Ao3Adapter {
         params.set("work_search[sort_direction]", "desc");
       }
 
-      path = `/works/search?${params.toString()}`;
+      return `/works/search?${params.toString()}`;
+    };
+
+    let html: string;
+    if (cleanTag && !hasAdvancedFilters) {
+      const encodedTag = encodeAo3TagForPath(cleanTag);
+      const tagPath = `/tags/${encodedTag}/works?page=${page}`;
+      try {
+        html = await this.fetchHtml(tagPath, upstreamCookie, signal);
+      } catch (err) {
+        if (err instanceof UpstreamError && err.status === 404) {
+          html = await this.fetchHtml(
+            buildSearchUrl(cleanTag),
+            upstreamCookie,
+            signal,
+          );
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      html = await this.fetchHtml(buildSearchUrl(), upstreamCookie, signal);
     }
 
-    const html = await this.fetchHtml(path, upstreamCookie, signal);
     const $ = loadHtml(html);
     const items = this.parseBlurbList($);
     const hasMore = $("ol.pagination li.next a").length > 0;
+    const total = parseAo3TotalCount($);
 
     return {
       items,
       page,
       hasMore,
+      ...(total !== undefined ? { total } : {}),
     };
   }
 

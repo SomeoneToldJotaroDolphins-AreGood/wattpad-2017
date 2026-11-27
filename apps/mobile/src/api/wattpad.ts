@@ -45,6 +45,23 @@ const STORY_FIELDS = [
 
 const MAX_STORYTEXT_PAGES = 50;
 
+const WATTPAD_LANGUAGE_IDS: Readonly<Record<string, string>> = {
+  en: "1",
+  english: "1",
+  fr: "2",
+  french: "2",
+  it: "3",
+  italian: "3",
+  de: "4",
+  german: "4",
+  es: "5",
+  spanish: "5",
+  pt: "6",
+  portuguese: "6",
+  tr: "9",
+  turkish: "9",
+};
+
 interface RawWattpadUser {
   name?: unknown;
   username?: unknown;
@@ -424,11 +441,14 @@ export class WattpadAdapter {
       fields: `stories(${STORY_FIELDS}),nextUrl,total`,
     });
 
-    if (query.q?.trim()) {
-      params.set("query", query.q.trim());
+    const trimmedQuery = query.q?.trim() ?? "";
+    const cleanTag = query.tag?.trim().replace(/^#+/, "") ?? "";
+
+    if (trimmedQuery) {
+      params.set("query", trimmedQuery);
     }
-    if (query.tag?.trim()) {
-      params.set("tag", query.tag.trim());
+    if (cleanTag) {
+      params.set("tag", cleanTag);
     }
 
     switch (query.sort) {
@@ -444,10 +464,43 @@ export class WattpadAdapter {
         params.set("filter", "hot");
         params.set("order", "reads");
         break;
+      case "words":
+        params.set("filter", "hot");
+        params.set("order", "length");
+        break;
       case "hot":
-      default:
         params.set("filter", "hot");
         break;
+      case "relevance":
+      default:
+        // Only default to "hot" when browsing without a keyword query so
+        // keyword relevance searches return actual relevance-ranked matches.
+        if (!trimmedQuery && !query.wattpad?.completedOnly) {
+          params.set("filter", "hot");
+        }
+        break;
+    }
+
+    if (query.wattpad?.completedOnly) {
+      params.set("completed", "1");
+      if (!params.has("filter") && !trimmedQuery) {
+        params.set("filter", "complete");
+      }
+    }
+    if (query.wattpad?.freeOnly) {
+      params.set("free", "1");
+    }
+    if (query.wattpad?.mature === "exclude") {
+      params.set("mature", "0");
+    } else if (query.wattpad?.mature === "only") {
+      params.set("mature", "1");
+    }
+    if (query.wattpad?.language) {
+      const langId =
+        WATTPAD_LANGUAGE_IDS[query.wattpad.language.trim().toLowerCase()];
+      if (langId) {
+        params.set("language", langId);
+      }
     }
 
     const url = `https://api.wattpad.com/v4/stories?${params.toString()}`;
@@ -458,7 +511,14 @@ export class WattpadAdapter {
 
     const items = rawStories
       .map((story) => normalizeWork(story))
-      .filter((work): work is UnifiedWork => work !== null);
+      .filter((work): work is UnifiedWork => work !== null)
+      .filter((work) => {
+        if (query.wattpad?.freeOnly && work.isLocked) return false;
+        if (query.wattpad?.mature === "exclude" && work.rating === "Mature") {
+          return false;
+        }
+        return true;
+      });
 
     const hasMore = Boolean(asString(data.nextUrl)) || rawStories.length >= limit;
     const total = asNumber(data.total, 0);
@@ -472,24 +532,51 @@ export class WattpadAdapter {
   }
 
   async discover(signal?: AbortSignal): Promise<DiscoverResponse> {
-    const hotResult = await this.search(
-      { source: "wattpad", sort: "hot", limit: 20, page: 1 },
-      signal,
+    const [hotSettled, newSettled] = await Promise.allSettled([
+      this.search({ source: "wattpad", sort: "hot", limit: 20, page: 1 }, signal),
+      this.search({ source: "wattpad", sort: "new", limit: 16, page: 1 }, signal),
+    ]);
+
+    if (signal?.aborted) {
+      throw hotSettled.status === "rejected"
+        ? hotSettled.reason
+        : new Error("Request aborted");
+    }
+
+    if (hotSettled.status === "rejected" && newSettled.status === "rejected") {
+      throw hotSettled.reason;
+    }
+
+    const hotItems = hotSettled.status === "fulfilled" ? hotSettled.value.items : [];
+    const seenHot = new Set(hotItems.map((item) => item.id));
+    const newItems =
+      newSettled.status === "fulfilled"
+        ? newSettled.value.items.filter((item) => !seenHot.has(item.id))
+        : [];
+
+    const featured = (hotItems.length > 0 ? hotItems : newItems).slice(0, 5);
+    const completed = [...hotItems, ...newItems].filter(
+      (item) => item.status === "completed",
     );
 
-    const featured = hotResult.items.slice(0, 5);
-    const completed = hotResult.items.filter((item) => item.status === "completed");
-
-    const shelves = [
-      {
+    const shelves = [];
+    if (hotItems.length > 0) {
+      shelves.push({
         id: "wp-hot",
         title: "Hot on Wattpad",
         source: "wattpad" as const,
-        items: hotResult.items,
-      },
-    ];
-
-    if (completed.length > 0) {
+        items: hotItems,
+      });
+    }
+    if (newItems.length > 0) {
+      shelves.push({
+        id: "wp-new",
+        title: "Fresh & Rising on Wattpad",
+        source: "wattpad" as const,
+        items: newItems,
+      });
+    }
+    if (completed.length >= 2 || (newItems.length === 0 && completed.length > 0)) {
       shelves.push({
         id: "wp-completed",
         title: "Completed on Wattpad",

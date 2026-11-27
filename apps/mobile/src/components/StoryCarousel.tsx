@@ -25,6 +25,7 @@ export interface StoryCarouselItem {
 export interface StoryCarouselProps {
   title: string;
   subtitle?: string;
+  accent?: "default" | "wattpad" | "ao3";
   items: StoryCarouselItem[];
   onPressItem: (item: StoryCarouselItem) => void;
   onLongPressItem?: (item: StoryCarouselItem) => void;
@@ -55,6 +56,7 @@ function getCategoryLabel(item: StoryCarouselItem): string {
 export function StoryCarousel({
   title,
   subtitle,
+  accent = "default",
   items,
   onPressItem,
   onLongPressItem,
@@ -65,6 +67,17 @@ export function StoryCarousel({
   variant = "rich",
 }: StoryCarouselProps) {
   if (items.length === 0) return null;
+
+  const accentBarColor =
+    accent === "ao3"
+      ? TOKENS.colors.ao3Crimson
+      : accent === "wattpad"
+        ? TOKENS.colors.brandOrange
+        : null;
+  const actionColor =
+    accent === "ao3"
+      ? TOKENS.colors.ao3Crimson
+      : TOKENS.colors.brandOrangeLink;
 
   return (
     <View style={styles.wrapper}>
@@ -78,6 +91,14 @@ export function StoryCarousel({
               accessibilityLabel={`${title}, view all`}
             >
               <View style={styles.titleRow}>
+                {accentBarColor ? (
+                  <View
+                    style={[
+                      styles.accentBar,
+                      { backgroundColor: accentBarColor },
+                    ]}
+                  />
+                ) : null}
                 <Text style={styles.title} numberOfLines={1}>
                   {title}
                 </Text>
@@ -92,6 +113,14 @@ export function StoryCarousel({
           ) : (
             <View style={styles.headerTitleCol}>
               <View style={styles.titleRow}>
+                {accentBarColor ? (
+                  <View
+                    style={[
+                      styles.accentBar,
+                      { backgroundColor: accentBarColor },
+                    ]}
+                  />
+                ) : null}
                 <Text
                   style={styles.title}
                   numberOfLines={1}
@@ -115,7 +144,9 @@ export function StoryCarousel({
               accessibilityRole="button"
               accessibilityLabel={actionLabel}
             >
-              <Text style={styles.actionText}>{actionLabel}</Text>
+              <Text style={[styles.actionText, { color: actionColor }]}>
+                {actionLabel}
+              </Text>
             </Pressable>
           ) : null}
         </View>
@@ -142,7 +173,10 @@ export function StoryCarousel({
             if (variant === "compact") {
               return (
                 <Pressable
-                  style={styles.compactCard}
+                  style={({ pressed }) => [
+                    styles.compactCard,
+                    pressed && styles.cardPressed,
+                  ]}
                   onPress={() => onPressItem(item)}
                   onLongPress={
                     onLongPressItem ? () => onLongPressItem(item) : undefined
@@ -189,10 +223,17 @@ export function StoryCarousel({
 
             const synopsis = stripHtmlToText(item.work.summary);
             const category = getCategoryLabel(item);
+            const categoryDisplay =
+              item.work.source === "ao3" && item.work.stats.wordCount
+                ? `${category} • ${formatCompactCount(item.work.stats.wordCount)} WORDS`
+                : category;
 
             return (
               <Pressable
-                style={styles.richCard}
+                style={({ pressed }) => [
+                  styles.richCard,
+                  pressed && styles.cardPressed,
+                ]}
                 onPress={() => onPressItem(item)}
                 onLongPress={
                   onLongPressItem ? () => onLongPressItem(item) : undefined
@@ -215,7 +256,7 @@ export function StoryCarousel({
                     {item.work.title}
                   </Text>
                   <Text style={styles.richCategory} numberOfLines={1}>
-                    {category}
+                    {categoryDisplay}
                   </Text>
                   <StatRow
                     stats={item.work.stats}
@@ -269,7 +310,15 @@ const styles = StyleSheet.create({
   titleRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 3,
+    gap: 6,
+  },
+  accentBar: {
+    width: 3,
+    height: 16,
+    borderRadius: 1,
+  },
+  cardPressed: {
+    opacity: 0.84,
   },
   title: {
     ...TOKENS.typography.sectionHeader,

@@ -420,6 +420,100 @@ describe("WattpadAdapter", () => {
       ["Page one.", "Page two."],
     );
   });
+
+  it("omits filter=hot for keyword relevance, strips # from tags, applies Wattpad filters, and deduplicates discover shelves", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes("filter=new")) {
+        return new Response(
+          JSON.stringify({
+            stories: [
+              { id: "1", title: "Hot Story", user: { name: "a" } },
+              {
+                id: "2",
+                title: "Fresh Story",
+                completed: true,
+                user: { name: "b" },
+              },
+            ],
+            total: 2,
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          stories: [
+            {
+              id: "1",
+              title: "Hot Story",
+              completed: true,
+              mature: false,
+              isPaywalled: false,
+              user: { name: "a" },
+            },
+            {
+              id: "99",
+              title: "Paid Story",
+              isPaywalled: true,
+              mature: false,
+              user: { name: "p" },
+            },
+            {
+              id: "100",
+              title: "Mature Story",
+              isPaywalled: false,
+              mature: true,
+              user: { name: "m" },
+            },
+          ],
+          total: 3,
+        }),
+        { status: 200 },
+      );
+    };
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+
+    const relResult = await adapter.search({
+      source: "wattpad",
+      q: "starlight",
+      tag: "#fantasy",
+      sort: "relevance",
+      wattpad: {
+        completedOnly: true,
+        freeOnly: true,
+        mature: "exclude",
+        language: "en",
+      },
+    });
+
+    const relUrl = requestedUrls[0] ?? "";
+    assert.ok(!relUrl.includes("filter=hot"));
+    assert.ok(relUrl.includes("tag=fantasy"));
+    assert.ok(relUrl.includes("completed=1"));
+    assert.ok(relUrl.includes("free=1"));
+    assert.ok(relUrl.includes("mature=0"));
+    assert.ok(relUrl.includes("language=1"));
+    assert.deepEqual(
+      relResult.items.map((w) => w.id),
+      ["wp:1"],
+    );
+
+    const discover = await adapter.discover();
+    const hotShelf = discover.shelves.find((s) => s.id === "wp-hot");
+    const newShelf = discover.shelves.find((s) => s.id === "wp-new");
+    assert.ok(hotShelf);
+    assert.ok(newShelf);
+    assert.deepEqual(
+      newShelf.items.map((w) => w.id),
+      ["wp:2"],
+    );
+  });
 });
 
 describe("Ao3Adapter (cheerio/slim)", () => {
@@ -630,5 +724,91 @@ describe("Ao3Adapter (cheerio/slim)", () => {
     assert.equal(chapter.nextChapterId, "222");
     assert.ok(chapter.endNotes?.includes("Ch1 end note."));
     assert.ok(!chapter.endNotes?.includes("Work finale note."));
+  });
+
+  it("serializes extended AO3 filters, parses total & categories, and falls back from 404 tag browse", async () => {
+    const requestedUrls: string[] = [];
+    const richSearchHtml = `
+      <html><body>
+        <h3 class="heading">1 - 20 of 1,234 Works in Found Family</h3>
+        <ol class="work index group">
+          <li class="work blurb group" id="work_888">
+            <div class="header module">
+              <h4 class="heading">
+                <a href="/works/888">Amber &amp; Iron</a>
+                by <a rel="author" href="/users/smith">smith</a>
+              </h4>
+              <h5 class="fandoms heading"><a class="tag">Sherlock (TV)</a></h5>
+              <ul class="required-tags">
+                <li><span class="rating" title="Teen And Up Audiences">T</span></li>
+                <li><span class="category" title="M/M, Gen">M/M, Gen</span></li>
+                <li><span class="complete-yes" title="Complete Work">Complete</span></li>
+              </ul>
+            </div>
+            <dl class="stats">
+              <dd class="words">25,000</dd>
+              <dd class="chapters">1/1</dd>
+              <dd class="kudos">500</dd>
+              <dd class="hits">4,200</dd>
+            </dl>
+          </li>
+        </ol>
+      </body></html>
+    `;
+
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes("/tags/NonexistentTag/works")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response(richSearchHtml, { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const filtered = await adapter.search({
+      source: "ao3",
+      q: "amber",
+      sort: "bookmarks",
+      ao3: {
+        relationships: ["Sherlock Holmes/John Watson"],
+        characters: ["Sherlock Holmes"],
+        categories: ["m_m", "gen"],
+        singleChapter: true,
+        crossover: "exclude",
+        minWords: 5000,
+        maxWords: 50000,
+        language: "en",
+      },
+    });
+
+    const searchUrl = requestedUrls[0] ?? "";
+    assert.ok(searchUrl.includes("work_search%5Brelationship_names%5D=Sherlock"));
+    assert.ok(searchUrl.includes("work_search%5Bcharacter_names%5D=Sherlock"));
+    assert.ok(searchUrl.includes("work_search%5Bcategory_ids%5D%5B%5D=23"));
+    assert.ok(searchUrl.includes("work_search%5Bcategory_ids%5D%5B%5D=21"));
+    assert.ok(searchUrl.includes("work_search%5Bsingle_chapter%5D=1"));
+    assert.ok(searchUrl.includes("work_search%5Bcrossover%5D=F"));
+    assert.ok(searchUrl.includes("work_search%5Bword_count%5D=5000-50000"));
+    assert.ok(searchUrl.includes("work_search%5Blanguage_id%5D=en"));
+    assert.ok(searchUrl.includes("work_search%5Bsort_column%5D=bookmarks_count"));
+    assert.equal(filtered.total, 1234);
+    assert.deepEqual(filtered.items[0]?.tags.categories, ["M/M", "Gen"]);
+
+    const fallback = await adapter.search({
+      source: "ao3",
+      tag: "NonexistentTag",
+    });
+    assert.ok(requestedUrls[1]?.includes("/tags/NonexistentTag/works"));
+    assert.ok(
+      requestedUrls[2]?.includes(
+        "/works/search?commit=Search&page=1&work_search%5Bquery%5D=NonexistentTag",
+      ),
+    );
+    assert.equal(fallback.items.length, 1);
   });
 });

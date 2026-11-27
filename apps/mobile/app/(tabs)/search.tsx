@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
+  Clock,
   Search as SearchIcon,
   SlidersHorizontal,
   X,
@@ -22,6 +24,7 @@ import {
   type SearchSort,
   type SourceFilter,
   type UnifiedWork,
+  type WattpadFilters,
 } from "@wattpad2017/shared";
 import { apiClient } from "../../src/api/client";
 import {
@@ -34,7 +37,16 @@ import {
   TopSubTabBar,
   type SubTabItem,
 } from "../../src/components/TopSubTabBar";
+import {
+  WattpadFilterSheet,
+  countActiveWattpadFilters,
+} from "../../src/components/WattpadFilterSheet";
+import { useConfigStore } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
+import {
+  formatCompactCount,
+  parseDirectWorkInput,
+} from "../../src/utils/format";
 
 const SOURCE_TABS: readonly SubTabItem<SourceFilter>[] = [
   { key: "all", label: "ALL" },
@@ -42,7 +54,7 @@ const SOURCE_TABS: readonly SubTabItem<SourceFilter>[] = [
   { key: "ao3", label: "AO3" },
 ];
 
-const QUICK_TAGS = [
+const MIXED_QUICK_TAGS = [
   "fantasy",
   "romance",
   "slow burn",
@@ -50,6 +62,26 @@ const QUICK_TAGS = [
   "time travel",
   "found family",
   "scifi",
+];
+
+const WATTPAD_QUICK_TAGS = [
+  "fantasy",
+  "romance",
+  "mystery",
+  "thriller",
+  "scifi",
+  "adventure",
+  "paranormal",
+];
+
+const AO3_QUICK_TAGS = [
+  "Slow Burn",
+  "Found Family",
+  "Hurt/Comfort",
+  "Time Travel",
+  "Alternate Universe",
+  "Fluff",
+  "Angst",
 ];
 
 function parseSourceFilter(raw: string | undefined): SourceFilter {
@@ -65,7 +97,8 @@ function parseSearchSort(raw: string | undefined): SearchSort | undefined {
     raw === "reads" ||
     raw === "updated" ||
     raw === "words" ||
-    raw === "new"
+    raw === "new" ||
+    raw === "bookmarks"
   ) {
     return raw;
   }
@@ -74,7 +107,6 @@ function parseSearchSort(raw: string | undefined): SearchSort | undefined {
 
 function getPreviewTags(work: UnifiedWork): string[] {
   const combined = [
-    ...(work.tags.fandoms ?? []),
     ...(work.tags.relationships ?? []),
     ...work.tags.freeform,
   ];
@@ -84,9 +116,18 @@ function getPreviewTags(work: UnifiedWork): string[] {
 const AO3_SORT_OPTIONS: Array<{ key: SearchSort; label: string }> = [
   { key: "votes", label: "Kudos" },
   { key: "updated", label: "Updated" },
+  { key: "bookmarks", label: "Bookmarks" },
   { key: "reads", label: "Hits" },
   { key: "words", label: "Words" },
   { key: "relevance", label: "Match" },
+];
+
+const WATTPAD_SORT_OPTIONS: Array<{ key: SearchSort; label: string }> = [
+  { key: "relevance", label: "Relevance" },
+  { key: "hot", label: "Hot" },
+  { key: "votes", label: "Votes" },
+  { key: "reads", label: "Reads" },
+  { key: "new", label: "Newest" },
 ];
 
 const DEFAULT_SORT_OPTIONS: Array<{ key: SearchSort; label: string }> = [
@@ -100,7 +141,9 @@ const DEFAULT_SORT_OPTIONS: Array<{ key: SearchSort; label: string }> = [
 function getSortOptionsForSource(
   source: SourceFilter,
 ): Array<{ key: SearchSort; label: string }> {
-  return source === "ao3" ? AO3_SORT_OPTIONS : DEFAULT_SORT_OPTIONS;
+  if (source === "ao3") return AO3_SORT_OPTIONS;
+  if (source === "wattpad") return WATTPAD_SORT_OPTIONS;
+  return DEFAULT_SORT_OPTIONS;
 }
 
 function coerceSortForSource(
@@ -114,6 +157,13 @@ function coerceSortForSource(
   return source === "ao3" ? "votes" : "relevance";
 }
 
+interface ActiveFilterChipItem {
+  key: string;
+  label: string;
+  tone: "tag" | "ao3" | "wp";
+  onRemove: () => void;
+}
+
 export default function SearchScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -123,7 +173,13 @@ export default function SearchScreen() {
     fandom?: string;
     source?: string;
     sort?: string;
+    browse?: string;
   }>();
+
+  const recentSearches = useConfigStore((s) => s.recentSearches);
+  const addRecentSearch = useConfigStore((s) => s.addRecentSearch);
+  const removeRecentSearch = useConfigStore((s) => s.removeRecentSearch);
+  const clearRecentSearches = useConfigStore((s) => s.clearRecentSearches);
 
   const [inputText, setInputText] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
@@ -131,9 +187,14 @@ export default function SearchScreen() {
   const [source, setSource] = useState<SourceFilter>("all");
   const [sort, setSort] = useState<SearchSort>("relevance");
   const [ao3Filters, setAo3Filters] = useState<Ao3Filters>({});
-  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [wattpadFilters, setWattpadFilters] = useState<WattpadFilters>({});
+  const [browseMode, setBrowseMode] = useState(false);
+
+  const [ao3FilterSheetOpen, setAo3FilterSheetOpen] = useState(false);
+  const [wpFilterSheetOpen, setWpFilterSheetOpen] = useState(false);
 
   const [results, setResults] = useState<UnifiedWork[]>([]);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -146,10 +207,15 @@ export default function SearchScreen() {
   const abortRef = useRef<AbortController | null>(null);
   const lastParamsKeyRef = useRef<string>("");
 
-  const activeFilterCount = useMemo(
-    () => countActiveAo3Filters(ao3Filters),
-    [ao3Filters],
+  const activeAo3Count = useMemo(
+    () => (source === "wattpad" ? 0 : countActiveAo3Filters(ao3Filters)),
+    [ao3Filters, source],
   );
+  const activeWpCount = useMemo(
+    () => (source === "ao3" ? 0 : countActiveWattpadFilters(wattpadFilters)),
+    [wattpadFilters, source],
+  );
+  const activeFilterCount = activeAo3Count + activeWpCount;
 
   const runSearch = useCallback(
     async (opts: {
@@ -158,13 +224,18 @@ export default function SearchScreen() {
       source: SourceFilter;
       sort: SearchSort;
       ao3: Ao3Filters;
+      wattpad: WattpadFilters;
       targetPage: number;
       append: boolean;
+      allowEmptyBrowse?: boolean;
     }) => {
       const hasCriteria = Boolean(
         opts.q.trim() ||
           opts.tag.trim() ||
-          countActiveAo3Filters(opts.ao3) > 0,
+          (opts.source !== "wattpad" && countActiveAo3Filters(opts.ao3) > 0) ||
+          (opts.source !== "ao3" &&
+            countActiveWattpadFilters(opts.wattpad) > 0) ||
+          opts.allowEmptyBrowse,
       );
 
       if (!hasCriteria) {
@@ -173,11 +244,13 @@ export default function SearchScreen() {
         setLoading(false);
         setLoadingMore(false);
         setResults([]);
+        setTotalCount(null);
         setWarnings([]);
         setHasMore(false);
         setErrorMsg(null);
         setLoadMoreError(null);
         setHasSearched(false);
+        setBrowseMode(false);
         return;
       }
 
@@ -193,6 +266,7 @@ export default function SearchScreen() {
         setLoadingMore(false);
         setErrorMsg(null);
         setLoadMoreError(null);
+        setTotalCount(null);
       }
       setHasSearched(true);
 
@@ -204,10 +278,15 @@ export default function SearchScreen() {
           sort: opts.sort,
           page: opts.targetPage,
           ao3: opts.source === "wattpad" ? undefined : opts.ao3,
+          wattpad: opts.source === "ao3" ? undefined : opts.wattpad,
           signal: controller.signal,
         });
 
         if (controller.signal.aborted) return;
+
+        if (!opts.append && opts.q.trim()) {
+          void addRecentSearch(opts.q.trim());
+        }
 
         setResults((prev) => {
           if (!opts.append) return res.items;
@@ -221,6 +300,9 @@ export default function SearchScreen() {
           }
           return merged;
         });
+        if (!opts.append) {
+          setTotalCount(typeof res.total === "number" ? res.total : null);
+        }
         setWarnings(res.warnings ?? []);
         setPage(res.page);
         setHasMore(res.hasMore);
@@ -242,10 +324,10 @@ export default function SearchScreen() {
         }
       }
     },
-    [],
+    [addRecentSearch],
   );
 
-  // Sync incoming navigation params (from Home Browse/Shelves or Story Detail tags).
+  // Sync incoming navigation params (from Home Browse/Shelves/Zones or Story Detail tags).
   useEffect(() => {
     const qParam = typeof params.q === "string" ? params.q.trim() : "";
     const tagParam = typeof params.tag === "string" ? params.tag.trim() : "";
@@ -255,49 +337,64 @@ export default function SearchScreen() {
       typeof params.source === "string" ? params.source : undefined;
     const sortParam =
       typeof params.sort === "string" ? parseSearchSort(params.sort) : undefined;
+    const browseParam =
+      typeof params.browse === "string" ? params.browse === "1" : false;
 
-    const key = `${qParam}|${tagParam}|${fandomParam}|${sourceParam ?? ""}|${sortParam ?? ""}`;
-    if (key === "||||" || key === lastParamsKeyRef.current) return;
+    const key = `${qParam}|${tagParam}|${fandomParam}|${sourceParam ?? ""}|${sortParam ?? ""}|${browseParam ? "1" : ""}`;
+    if (key === "|||||" || key === lastParamsKeyRef.current) return;
     lastParamsKeyRef.current = key;
 
-    const nextSource = fandomParam
-      ? "ao3"
-      : parseSourceFilter(sourceParam);
+    const nextSource = fandomParam ? "ao3" : parseSourceFilter(sourceParam);
     const nextAo3: Ao3Filters = fandomParam ? { fandom: fandomParam } : {};
-    const defaultSort: SearchSort = nextSource === "ao3" ? "votes" : "relevance";
+    const defaultSort: SearchSort =
+      nextSource === "ao3" ? "votes" : "relevance";
     const nextSort: SearchSort = sortParam
       ? coerceSortForSource(sortParam, nextSource)
       : defaultSort;
+    const shouldBrowse = browseParam || Boolean(sortParam);
 
     setInputText(qParam);
     setSubmittedQuery(qParam);
     setActiveTag(tagParam);
     setSource(nextSource);
     setAo3Filters(nextAo3);
+    setWattpadFilters({});
     setSort(nextSort);
+    setBrowseMode(shouldBrowse);
 
-    if (qParam || tagParam || fandomParam) {
+    if (qParam || tagParam || fandomParam || shouldBrowse) {
       void runSearch({
         q: qParam,
         tag: tagParam,
         source: nextSource,
         sort: nextSort,
         ao3: nextAo3,
+        wattpad: {},
         targetPage: 1,
         append: false,
+        allowEmptyBrowse: shouldBrowse,
       });
     } else {
       abortRef.current?.abort();
       setLoading(false);
       setLoadingMore(false);
       setResults([]);
+      setTotalCount(null);
       setWarnings([]);
       setHasMore(false);
       setErrorMsg(null);
       setLoadMoreError(null);
       setHasSearched(false);
     }
-  }, [params.q, params.tag, params.fandom, params.source, params.sort, runSearch]);
+  }, [
+    params.q,
+    params.tag,
+    params.fandom,
+    params.source,
+    params.sort,
+    params.browse,
+    runSearch,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -308,27 +405,41 @@ export default function SearchScreen() {
   const handleSubmit = () => {
     lastParamsKeyRef.current = "";
     const q = inputText.trim();
+    const directWorkId = parseDirectWorkInput(q);
+    if (directWorkId) {
+      Keyboard.dismiss();
+      router.push({
+        pathname: "/story/[id]",
+        params: { id: directWorkId },
+      });
+      return;
+    }
+
     setSubmittedQuery(q);
+    setBrowseMode(false);
     void runSearch({
       q,
       tag: activeTag,
       source,
       sort,
       ao3: ao3Filters,
+      wattpad: wattpadFilters,
       targetPage: 1,
       append: false,
+      allowEmptyBrowse: false,
     });
   };
 
   const handleClearInput = () => {
     setInputText("");
     setSubmittedQuery("");
-    if (!activeTag && activeFilterCount === 0) {
+    if (!activeTag && activeFilterCount === 0 && !browseMode) {
       abortRef.current?.abort();
       lastParamsKeyRef.current = "";
       setLoading(false);
       setLoadingMore(false);
       setResults([]);
+      setTotalCount(null);
       setHasSearched(false);
       setErrorMsg(null);
       setLoadMoreError(null);
@@ -340,8 +451,10 @@ export default function SearchScreen() {
       source,
       sort,
       ao3: ao3Filters,
+      wattpad: wattpadFilters,
       targetPage: 1,
       append: false,
+      allowEmptyBrowse: browseMode,
     });
   };
 
@@ -356,8 +469,10 @@ export default function SearchScreen() {
         source: nextSource,
         sort: nextSort,
         ao3: ao3Filters,
+        wattpad: wattpadFilters,
         targetPage: 1,
         append: false,
+        allowEmptyBrowse: browseMode,
       });
     }
   };
@@ -371,8 +486,10 @@ export default function SearchScreen() {
         source,
         sort: nextSort,
         ao3: ao3Filters,
+        wattpad: wattpadFilters,
         targetPage: 1,
         append: false,
+        allowEmptyBrowse: browseMode,
       });
     }
   };
@@ -395,8 +512,35 @@ export default function SearchScreen() {
       source: nextSource,
       sort: coercedSort,
       ao3: nextFilters,
+      wattpad: wattpadFilters,
       targetPage: 1,
       append: false,
+      allowEmptyBrowse: browseMode,
+    });
+  };
+
+  const handleApplyWattpadFilters = (
+    nextFilters: WattpadFilters,
+    nextSort: SearchSort,
+  ) => {
+    lastParamsKeyRef.current = "";
+    const nextSource: SourceFilter = source === "ao3" ? "wattpad" : source;
+    const nextQ = inputText.trim();
+    const coercedSort = coerceSortForSource(nextSort, nextSource);
+    setSource(nextSource);
+    setSubmittedQuery(nextQ);
+    setWattpadFilters(nextFilters);
+    setSort(coercedSort);
+    void runSearch({
+      q: nextQ,
+      tag: activeTag,
+      source: nextSource,
+      sort: coercedSort,
+      ao3: ao3Filters,
+      wattpad: nextFilters,
+      targetPage: 1,
+      append: false,
+      allowEmptyBrowse: browseMode,
     });
   };
 
@@ -405,51 +549,307 @@ export default function SearchScreen() {
     const nextQ = inputText.trim();
     setSubmittedQuery(nextQ);
     setActiveTag(tag);
+    setBrowseMode(false);
     void runSearch({
       q: nextQ,
       tag,
       source,
       sort,
       ao3: ao3Filters,
+      wattpad: wattpadFilters,
       targetPage: 1,
       append: false,
+      allowEmptyBrowse: false,
     });
   };
 
-  const handleClearTag = () => {
+  const handleRunRecentSearch = (query: string) => {
     lastParamsKeyRef.current = "";
-    setActiveTag("");
+    setInputText(query);
+    setSubmittedQuery(query);
+    setBrowseMode(false);
     void runSearch({
-      q: submittedQuery,
-      tag: "",
+      q: query,
+      tag: activeTag,
       source,
       sort,
       ao3: ao3Filters,
+      wattpad: wattpadFilters,
       targetPage: 1,
       append: false,
+      allowEmptyBrowse: false,
+    });
+  };
+
+  const applyFilterUpdate = (
+    nextTag: string,
+    nextAo3: Ao3Filters,
+    nextWp: WattpadFilters,
+  ) => {
+    lastParamsKeyRef.current = "";
+    setActiveTag(nextTag);
+    setAo3Filters(nextAo3);
+    setWattpadFilters(nextWp);
+    void runSearch({
+      q: submittedQuery,
+      tag: nextTag,
+      source,
+      sort,
+      ao3: nextAo3,
+      wattpad: nextWp,
+      targetPage: 1,
+      append: false,
+      allowEmptyBrowse: browseMode,
     });
   };
 
   const handleLoadMore = () => {
-    if (loading || loadingMore || !hasMore) return;
+    if (loading || loadingMore || !hasMore || loadMoreError) return;
     void runSearch({
       q: submittedQuery,
       tag: activeTag,
       source,
       sort,
       ao3: ao3Filters,
+      wattpad: wattpadFilters,
       targetPage: page + 1,
       append: true,
+      allowEmptyBrowse: browseMode,
     });
   };
 
+  const activeChips = useMemo<ActiveFilterChipItem[]>(() => {
+    const chips: ActiveFilterChipItem[] = [];
+    if (activeTag) {
+      chips.push({
+        key: "tag",
+        label: `#${activeTag}`,
+        tone: "tag",
+        onRemove: () => applyFilterUpdate("", ao3Filters, wattpadFilters),
+      });
+    }
+
+    if (source !== "wattpad") {
+      if (ao3Filters.fandom) {
+        chips.push({
+          key: "ao3:fandom",
+          label: `Fandom: ${ao3Filters.fandom}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { fandom: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.relationships?.length) {
+        chips.push({
+          key: "ao3:rel",
+          label: `Ship: ${ao3Filters.relationships.join(", ")}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { relationships: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.characters?.length) {
+        chips.push({
+          key: "ao3:char",
+          label: `Char: ${ao3Filters.characters.join(", ")}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { characters: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.includeTags?.length) {
+        chips.push({
+          key: "ao3:inc",
+          label: `+${ao3Filters.includeTags.join(", ")}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { includeTags: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.excludeTags?.length) {
+        chips.push({
+          key: "ao3:exc",
+          label: `-${ao3Filters.excludeTags.join(", ")}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { excludeTags: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.rating) {
+        chips.push({
+          key: "ao3:rating",
+          label: `Rating: ${ao3Filters.rating.replace("_", " ")}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { rating: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.categories?.length) {
+        chips.push({
+          key: "ao3:cat",
+          label: `Cat: ${ao3Filters.categories.map((c) => c.toUpperCase().replace("_", "/")).join(", ")}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { categories: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.warnings?.length) {
+        chips.push({
+          key: "ao3:warn",
+          label: `Warnings (${ao3Filters.warnings.length})`,
+          tone: "ao3",
+          onRemove: () => {
+            const { warnings: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.minWords || ao3Filters.maxWords) {
+        const minLabel = ao3Filters.minWords
+          ? formatCompactCount(ao3Filters.minWords)
+          : "0";
+        const maxLabel = ao3Filters.maxWords
+          ? formatCompactCount(ao3Filters.maxWords)
+          : "∞";
+        chips.push({
+          key: "ao3:words",
+          label: `Words: ${minLabel}–${maxLabel}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { minWords: _a, maxWords: _b, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.language) {
+        chips.push({
+          key: "ao3:lang",
+          label: `AO3 Lang: ${ao3Filters.language.toUpperCase()}`,
+          tone: "ao3",
+          onRemove: () => {
+            const { language: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.crossover && ao3Filters.crossover !== "include") {
+        chips.push({
+          key: "ao3:cross",
+          label:
+            ao3Filters.crossover === "exclude"
+              ? "No Crossovers"
+              : "Crossovers Only",
+          tone: "ao3",
+          onRemove: () => {
+            const { crossover: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.completedOnly) {
+        chips.push({
+          key: "ao3:done",
+          label: "AO3 Completed",
+          tone: "ao3",
+          onRemove: () => {
+            const { completedOnly: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+      if (ao3Filters.singleChapter) {
+        chips.push({
+          key: "ao3:oneshot",
+          label: "One-shots",
+          tone: "ao3",
+          onRemove: () => {
+            const { singleChapter: _drop, ...rest } = ao3Filters;
+            applyFilterUpdate(activeTag, rest, wattpadFilters);
+          },
+        });
+      }
+    }
+
+    if (source !== "ao3") {
+      if (wattpadFilters.completedOnly) {
+        chips.push({
+          key: "wp:done",
+          label: "WP Completed",
+          tone: "wp",
+          onRemove: () => {
+            const { completedOnly: _drop, ...rest } = wattpadFilters;
+            applyFilterUpdate(activeTag, ao3Filters, rest);
+          },
+        });
+      }
+      if (wattpadFilters.freeOnly) {
+        chips.push({
+          key: "wp:free",
+          label: "Free Only",
+          tone: "wp",
+          onRemove: () => {
+            const { freeOnly: _drop, ...rest } = wattpadFilters;
+            applyFilterUpdate(activeTag, ao3Filters, rest);
+          },
+        });
+      }
+      if (wattpadFilters.mature && wattpadFilters.mature !== "all") {
+        chips.push({
+          key: "wp:mature",
+          label:
+            wattpadFilters.mature === "exclude"
+              ? "Hide Mature"
+              : "Mature Only",
+          tone: "wp",
+          onRemove: () => {
+            const { mature: _drop, ...rest } = wattpadFilters;
+            applyFilterUpdate(activeTag, ao3Filters, rest);
+          },
+        });
+      }
+      if (wattpadFilters.language) {
+        chips.push({
+          key: "wp:lang",
+          label: `WP Lang: ${wattpadFilters.language.toUpperCase()}`,
+          tone: "wp",
+          onRemove: () => {
+            const { language: _drop, ...rest } = wattpadFilters;
+            applyFilterUpdate(activeTag, ao3Filters, rest);
+          },
+        });
+      }
+    }
+
+    return chips;
+  }, [activeTag, ao3Filters, wattpadFilters, source]);
+
   const renderResultRow = ({ item }: { item: UnifiedWork }) => {
+    const isAo3 = item.source === "ao3";
     const preview = stripHtmlToText(item.summary);
     const previewTags = getPreviewTags(item);
+    const primaryFandom = item.tags.fandoms?.[0];
 
     return (
       <Pressable
-        style={({ pressed }) => [styles.resultRow, pressed && styles.rowPressed]}
+        style={({ pressed }) => [
+          styles.resultRow,
+          isAo3 ? styles.resultRowAo3 : styles.resultRowWp,
+          pressed && styles.rowPressed,
+        ]}
         accessibilityRole="button"
         accessibilityLabel={`${item.title} by ${item.author.name}`}
         onPress={() =>
@@ -461,11 +861,37 @@ export default function SearchScreen() {
       >
         <BookCoverCard work={item} width={64} compact />
         <View style={styles.resultBody}>
+          <View style={styles.resultMetaTop}>
+            <View
+              style={[
+                styles.resultSourcePill,
+                isAo3 ? styles.resultSourceAo3 : styles.resultSourceWp,
+              ]}
+            >
+              <Text style={styles.resultSourceText}>
+                {isAo3 ? "AO3" : "WATTPAD"}
+              </Text>
+            </View>
+            {isAo3 && primaryFandom ? (
+              <Text style={styles.resultFandom} numberOfLines={1}>
+                {primaryFandom}
+              </Text>
+            ) : null}
+            {item.status === "completed" ? (
+              <View style={styles.resultCompletePill}>
+                <Text style={styles.resultCompleteText}>Complete</Text>
+              </View>
+            ) : null}
+          </View>
+
           <Text style={styles.resultTitle} numberOfLines={2}>
             {item.title}
           </Text>
           <Text style={styles.resultAuthor} numberOfLines={1}>
             by {item.author.name}
+            {isAo3 && item.stats.wordCount
+              ? `  •  ${formatCompactCount(item.stats.wordCount)} words`
+              : ""}
           </Text>
           <View style={styles.statWrap}>
             <StatRow stats={item.stats} source={item.source} size="compact" />
@@ -492,25 +918,47 @@ export default function SearchScreen() {
   };
 
   const sortOptions = getSortOptionsForSource(source);
+  const quickTags =
+    source === "ao3"
+      ? AO3_QUICK_TAGS
+      : source === "wattpad"
+        ? WATTPAD_QUICK_TAGS
+        : MIXED_QUICK_TAGS;
+
+  const openPrimaryFilterSheet = () => {
+    if (source === "wattpad") {
+      setWpFilterSheetOpen(true);
+    } else {
+      setAo3FilterSheetOpen(true);
+    }
+  };
+
+  const sourceLabel =
+    source === "wattpad"
+      ? "Wattpad"
+      : source === "ao3"
+        ? "Archive of Our Own"
+        : "Wattpad & AO3";
 
   return (
     <View style={styles.screen}>
       {/* Classic 2017 Orange Top Search Bar */}
-      <View
-        style={[
-          styles.searchHeader,
-          { paddingTop: insets.top + 8 },
-        ]}
-      >
+      <View style={[styles.searchHeader, { paddingTop: insets.top + 8 }]}>
         <View style={styles.inputBox}>
           <SearchIcon size={17} color={TOKENS.colors.textMuted} />
           <TextInput
             value={inputText}
             onChangeText={setInputText}
-            placeholder="Search stories, authors, tags..."
+            placeholder={
+              source === "ao3"
+                ? "Search AO3 works, fandoms, tags, or URL..."
+                : source === "wattpad"
+                  ? "Search Wattpad stories, authors, tags, or URL..."
+                  : "Search stories, tags, or paste story URL..."
+            }
             placeholderTextColor={TOKENS.colors.textMuted}
             style={styles.searchInput}
-            accessibilityLabel="Search stories, authors, and tags"
+            accessibilityLabel="Search stories, authors, tags, or paste a story URL"
             returnKeyType="search"
             onSubmitEditing={handleSubmit}
             autoCorrect={false}
@@ -531,12 +979,18 @@ export default function SearchScreen() {
         <Pressable
           style={[
             styles.filterBtn,
-            (source === "ao3" || activeFilterCount > 0) &&
+            source === "ao3" && styles.filterBtnAo3,
+            (source === "wattpad" || activeFilterCount > 0) &&
+              source !== "ao3" &&
               styles.filterBtnHighlight,
           ]}
-          onPress={() => setFilterSheetOpen(true)}
+          onPress={openPrimaryFilterSheet}
           accessibilityRole="button"
-          accessibilityLabel="Open AO3 advanced filters"
+          accessibilityLabel={
+            source === "wattpad"
+              ? "Open Wattpad filters"
+              : "Open AO3 advanced filters"
+          }
         >
           <SlidersHorizontal size={18} color="#FFFFFF" />
           {activeFilterCount > 0 ? (
@@ -547,52 +1001,49 @@ export default function SearchScreen() {
         </Pressable>
       </View>
 
-      {/* Source selector strip (2017 uppercase underlined tabs) */}
+      {/* Source selector strip */}
       <TopSubTabBar
         tabs={SOURCE_TABS}
         activeKey={source}
         onChange={handleSourceChange}
       />
 
-      {/* Compact sort & active filter chips strip */}
+      {/* Compact sort + filter launcher strip */}
       <View style={styles.sortBar}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.sortScroll}
         >
-          {activeTag ? (
-            <Pressable
-              style={styles.activeChip}
-              onPress={handleClearTag}
-              accessibilityRole="button"
-              accessibilityLabel={`Remove tag filter ${activeTag}`}
-            >
-              <Text style={styles.activeChipText}>#{activeTag}</Text>
-              <X size={11} color="#FFFFFF" />
-            </Pressable>
-          ) : null}
-          {ao3Filters.fandom ? (
-            <Pressable
-              style={styles.activeAo3Chip}
-              onPress={() => setFilterSheetOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel={`Edit fandom filter: ${ao3Filters.fandom}`}
-            >
-              <Text style={styles.activeChipText} numberOfLines={1}>
-                Fandom: {ao3Filters.fandom}
-              </Text>
-            </Pressable>
-          ) : null}
-          {ao3Filters.completedOnly ? (
-            <Pressable
-              style={styles.activeAo3Chip}
-              onPress={() => setFilterSheetOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Edit completed works filter"
-            >
-              <Text style={styles.activeChipText}>Completed</Text>
-            </Pressable>
+          {source === "all" ? (
+            <>
+              <Pressable
+                style={styles.wpLauncherChip}
+                onPress={() => setWpFilterSheetOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Open Wattpad filters"
+              >
+                <Text style={styles.wpLauncherText}>
+                  WP Filters
+                  {countActiveWattpadFilters(wattpadFilters) > 0
+                    ? ` (${countActiveWattpadFilters(wattpadFilters)})`
+                    : ""}
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.ao3LauncherChip}
+                onPress={() => setAo3FilterSheetOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Open AO3 filters"
+              >
+                <Text style={styles.ao3LauncherText}>
+                  AO3 Filters
+                  {countActiveAo3Filters(ao3Filters) > 0
+                    ? ` (${countActiveAo3Filters(ao3Filters)})`
+                    : ""}
+                </Text>
+              </Pressable>
+            </>
           ) : null}
 
           {sortOptions.map((opt) => {
@@ -621,16 +1072,70 @@ export default function SearchScreen() {
         </ScrollView>
       </View>
 
+      {/* Removable active filter chips */}
+      {activeChips.length > 0 ? (
+        <View style={styles.activeFiltersBar}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.activeFiltersScroll}
+          >
+            {activeChips.map((chip) => (
+              <Pressable
+                key={chip.key}
+                style={[
+                  styles.activeChip,
+                  chip.tone === "ao3"
+                    ? styles.activeChipAo3
+                    : chip.tone === "wp"
+                      ? styles.activeChipWp
+                      : styles.activeChipTag,
+                ]}
+                onPress={chip.onRemove}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove filter ${chip.label}`}
+              >
+                <Text style={styles.activeChipText} numberOfLines={1}>
+                  {chip.label}
+                </Text>
+                <X size={11} color="#FFFFFF" />
+              </Pressable>
+            ))}
+            {activeChips.length >= 2 ? (
+              <Pressable
+                style={styles.clearAllChip}
+                onPress={() => applyFilterUpdate("", {}, {})}
+                accessibilityRole="button"
+                accessibilityLabel="Clear all filters"
+              >
+                <Text style={styles.clearAllChipText}>Clear all</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        </View>
+      ) : null}
+
       {warnings.length > 0 ? (
         <View style={styles.warningStrip}>
           <Text style={styles.warningText}>{warnings.join(" • ")}</Text>
         </View>
       ) : null}
 
+      {hasSearched && !loading && !errorMsg && results.length > 0 ? (
+        <View style={styles.summaryStrip}>
+          <Text style={styles.summaryStripText}>
+            {totalCount !== null
+              ? `${formatCompactCount(totalCount)} results`
+              : `${results.length}${hasMore ? "+" : ""} stories`}{" "}
+            • {sourceLabel}
+          </Text>
+        </View>
+      ) : null}
+
       {loading ? (
         <View style={styles.centeredBox}>
           <ActivityIndicator color={TOKENS.colors.brandOrange} />
-          <Text style={styles.centeredText}>Searching…</Text>
+          <Text style={styles.centeredText}>Searching {sourceLabel}…</Text>
         </View>
       ) : errorMsg ? (
         <View style={styles.centeredBox}>
@@ -648,42 +1153,121 @@ export default function SearchScreen() {
           contentContainerStyle={styles.emptySearchContent}
           keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.quickHeading} accessibilityRole="header">
-            POPULAR TAGS
-          </Text>
-          <View style={styles.quickWrap}>
-            {QUICK_TAGS.map((tag) => (
-              <Pressable
-                key={tag}
-                style={styles.quickChip}
-                hitSlop={4}
-                accessibilityRole="button"
-                accessibilityLabel={`Search tag ${tag}`}
-                onPress={() => handleQuickTag(tag)}
-              >
-                <Text style={styles.quickChipText}>#{tag}</Text>
-              </Pressable>
-            ))}
+          {recentSearches.length > 0 ? (
+            <View style={styles.sectionBlock}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.quickHeading} accessibilityRole="header">
+                  RECENT SEARCHES
+                </Text>
+                <Pressable
+                  onPress={() => void clearRecentSearches()}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear recent searches"
+                >
+                  <Text style={styles.clearRecentText}>Clear</Text>
+                </Pressable>
+              </View>
+              <View style={styles.recentWrap}>
+                {recentSearches.map((item) => (
+                  <View key={item} style={styles.recentChip}>
+                    <Pressable
+                      style={styles.recentChipMain}
+                      onPress={() => handleRunRecentSearch(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Search again for ${item}`}
+                    >
+                      <Clock size={12} color={TOKENS.colors.textSecondary} />
+                      <Text style={styles.recentChipText} numberOfLines={1}>
+                        {item}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void removeRecentSearch(item)}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${item} from recent searches`}
+                    >
+                      <X size={13} color={TOKENS.colors.textMuted} />
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          <View style={styles.sectionBlock}>
+            <Text style={styles.quickHeading} accessibilityRole="header">
+              {source === "ao3"
+                ? "POPULAR AO3 TAGS"
+                : source === "wattpad"
+                  ? "POPULAR WATTPAD TAGS"
+                  : "POPULAR TAGS"}
+            </Text>
+            <View style={styles.quickWrap}>
+              {quickTags.map((tag) => (
+                <Pressable
+                  key={tag}
+                  style={styles.quickChip}
+                  hitSlop={4}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Search tag ${tag}`}
+                  onPress={() => handleQuickTag(tag)}
+                >
+                  <Text style={styles.quickChipText}>#{tag}</Text>
+                </Pressable>
+              ))}
+            </View>
           </View>
 
-          <View style={styles.ao3HintBox}>
-            <Text style={styles.ao3HintTitle}>AO3 Advanced Filters</Text>
-            <Text style={styles.ao3HintBody}>
-              Tap the filter icon in the top-right bar to search AO3 by Fandom,
-              Include/Exclude Tags, Rating, Warnings, Completed status, or Kudos
-              sort.
-            </Text>
-            <Pressable
-              style={styles.secondaryBtn}
-              accessibilityRole="button"
-              onPress={() => {
-                setSource("ao3");
-                setFilterSheetOpen(true);
-              }}
-            >
-              <Text style={styles.secondaryBtnText}>OPEN AO3 FILTERS</Text>
-            </Pressable>
-          </View>
+          {source !== "ao3" ? (
+            <View style={styles.wpHintBox}>
+              <Text style={styles.hintTitle}>Wattpad Filters & Sort</Text>
+              <Text style={styles.hintBody}>
+                Filter Wattpad stories by Completed status, Free only (hide
+                paid), Mature toggle, language, or sort by Votes, Reads, and
+                Hot.
+              </Text>
+              <Pressable
+                style={styles.secondaryBtn}
+                accessibilityRole="button"
+                onPress={() => {
+                  if (source === "all") setSource("wattpad");
+                  setWpFilterSheetOpen(true);
+                }}
+              >
+                <Text style={styles.secondaryBtnText}>
+                  OPEN WATTPAD FILTERS
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {source !== "wattpad" ? (
+            <View style={styles.ao3HintBox}>
+              <Text style={styles.hintTitle}>AO3 Advanced Filters</Text>
+              <Text style={styles.hintBody}>
+                Search AO3 by Fandom, Relationships, Characters, Include/Exclude
+                Tags, Word Count range, Rating, Categories, Warnings, or
+                Kudos/Bookmarks sort.
+              </Text>
+              <Pressable
+                style={styles.secondaryBtn}
+                accessibilityRole="button"
+                onPress={() => {
+                  if (source === "all") setSource("ao3");
+                  setAo3FilterSheetOpen(true);
+                }}
+              >
+                <Text style={styles.secondaryBtnText}>OPEN AO3 FILTERS</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <Text style={styles.urlTipText}>
+            Tip: Paste a Wattpad or AO3 story link or ID (e.g. ao3:543210 or
+            wp:123456) in the search bar to open it directly.
+          </Text>
         </ScrollView>
       ) : (
         <FlatList
@@ -692,11 +1276,13 @@ export default function SearchScreen() {
           renderItem={renderResultRow}
           ItemSeparatorComponent={() => <View style={styles.hairline} />}
           contentContainerStyle={styles.resultsList}
+          onEndReached={handleLoadMore}
+          onEndReachedThreshold={0.4}
           ListEmptyComponent={
             <View style={styles.centeredBox}>
               <Text style={styles.errorTitle}>No Stories Found</Text>
               <Text style={styles.centeredText}>
-                Try different keywords, switch source tabs, or relax your AO3
+                Try different keywords, switch source tabs, or relax your active
                 filters.
               </Text>
             </View>
@@ -705,27 +1291,50 @@ export default function SearchScreen() {
             hasMore ? (
               <View style={styles.footerBox}>
                 {loadMoreError ? (
-                  <Text style={styles.loadMoreErrorText}>{loadMoreError}</Text>
-                ) : null}
-                <Pressable
-                  style={styles.loadMoreBtn}
-                  onPress={handleLoadMore}
-                  disabled={loadingMore}
-                  accessibilityRole="button"
-                >
-                  {loadingMore ? (
+                  <>
+                    <Text style={styles.loadMoreErrorText}>
+                      {loadMoreError}
+                    </Text>
+                    <Pressable
+                      style={styles.loadMoreBtn}
+                      onPress={() => {
+                        setLoadMoreError(null);
+                        void runSearch({
+                          q: submittedQuery,
+                          tag: activeTag,
+                          source,
+                          sort,
+                          ao3: ao3Filters,
+                          wattpad: wattpadFilters,
+                          targetPage: page + 1,
+                          append: true,
+                          allowEmptyBrowse: browseMode,
+                        });
+                      }}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.loadMoreText}>RETRY LOAD MORE</Text>
+                    </Pressable>
+                  </>
+                ) : loadingMore ? (
+                  <View style={styles.loadingMoreRow}>
                     <ActivityIndicator
                       size="small"
                       color={TOKENS.colors.brandOrange}
                     />
-                  ) : (
-                    <Text style={styles.loadMoreText}>
-                      {loadMoreError
-                        ? "RETRY LOAD MORE"
-                        : "LOAD MORE STORIES"}
+                    <Text style={styles.loadingMoreLabel}>
+                      Loading more stories…
                     </Text>
-                  )}
-                </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    style={styles.loadMoreBtn}
+                    onPress={handleLoadMore}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.loadMoreText}>LOAD MORE STORIES</Text>
+                  </Pressable>
+                )}
               </View>
             ) : results.length > 0 ? (
               <Text style={styles.endText}>End of results</Text>
@@ -737,11 +1346,19 @@ export default function SearchScreen() {
       )}
 
       <Ao3FilterSheet
-        visible={filterSheetOpen}
+        visible={ao3FilterSheetOpen}
         filters={ao3Filters}
         sort={sort}
-        onClose={() => setFilterSheetOpen(false)}
+        onClose={() => setAo3FilterSheetOpen(false)}
         onApply={handleApplyAo3Filters}
+      />
+
+      <WattpadFilterSheet
+        visible={wpFilterSheetOpen}
+        filters={wattpadFilters}
+        sort={sort}
+        onClose={() => setWpFilterSheetOpen(false)}
+        onApply={handleApplyWattpadFilters}
       />
     </View>
   );
@@ -797,6 +1414,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.65)",
   },
+  filterBtnAo3: {
+    backgroundColor: TOKENS.colors.ao3Crimson,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.65)",
+  },
   filterCountBadge: {
     position: "absolute",
     top: 3,
@@ -826,10 +1448,40 @@ const styles = StyleSheet.create({
     gap: 8,
     alignItems: "center",
   },
+  wpLauncherChip: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: TOKENS.radius.chip,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.wattpadBorder,
+    backgroundColor: TOKENS.colors.wattpadTintBg,
+    justifyContent: "center",
+  },
+  wpLauncherText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: TOKENS.colors.brandOrangeLink,
+  },
+  ao3LauncherChip: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: TOKENS.radius.chip,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.ao3Border,
+    backgroundColor: TOKENS.colors.ao3TintBg,
+    justifyContent: "center",
+  },
+  ao3LauncherText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: TOKENS.colors.ao3Crimson,
+  },
   sortChip: {
-    minHeight: 36,
+    minHeight: 34,
     paddingHorizontal: 11,
-    paddingVertical: 7,
+    paddingVertical: 6,
     borderRadius: TOKENS.radius.chip,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderHairline,
@@ -848,30 +1500,68 @@ const styles = StyleSheet.create({
   sortChipTextActive: {
     color: TOKENS.colors.tealDark,
   },
+  activeFiltersBar: {
+    backgroundColor: TOKENS.colors.bgPrimary,
+    borderBottomWidth: 1,
+    borderBottomColor: TOKENS.colors.borderHairline,
+  },
+  activeFiltersScroll: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    gap: 6,
+    alignItems: "center",
+  },
   activeChip: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    minHeight: 36,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    gap: 5,
+    minHeight: 30,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: TOKENS.radius.chip,
-    backgroundColor: TOKENS.colors.brandOrange,
+    maxWidth: 200,
   },
-  activeAo3Chip: {
-    minHeight: 36,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: TOKENS.radius.chip,
+  activeChipTag: {
+    backgroundColor: TOKENS.colors.tealDark,
+  },
+  activeChipAo3: {
     backgroundColor: TOKENS.colors.ao3Crimson,
-    justifyContent: "center",
-    maxWidth: 180,
+  },
+  activeChipWp: {
+    backgroundColor: TOKENS.colors.brandOrangeLink,
   },
   activeChipText: {
     fontSize: 11,
     fontWeight: "600",
     color: "#FFFFFF",
+    flexShrink: 1,
+  },
+  clearAllChip: {
+    minHeight: 30,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: TOKENS.radius.chip,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderButton,
+    backgroundColor: TOKENS.colors.bgPrimary,
+    justifyContent: "center",
+  },
+  clearAllChipText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: TOKENS.colors.textSecondary,
+  },
+  summaryStrip: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    borderBottomWidth: 1,
+    borderBottomColor: TOKENS.colors.borderHairline,
+  },
+  summaryStripText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: TOKENS.colors.textSecondary,
   },
   warningStrip: {
     backgroundColor: "#FFF7E8",
@@ -891,6 +1581,51 @@ const styles = StyleSheet.create({
   emptySearchContent: {
     padding: 16,
     gap: 16,
+    paddingBottom: 28,
+  },
+  sectionBlock: {
+    gap: 8,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  clearRecentText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: TOKENS.colors.brandOrangeLink,
+  },
+  recentWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  recentChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 36,
+    paddingLeft: 10,
+    paddingRight: 8,
+    paddingVertical: 6,
+    borderRadius: TOKENS.radius.button,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderHairline,
+    backgroundColor: TOKENS.colors.bgPrimary,
+    maxWidth: "100%",
+  },
+  recentChipMain: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    flexShrink: 1,
+  },
+  recentChipText: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: TOKENS.colors.textPrimary,
+    maxWidth: 180,
   },
   quickHeading: {
     fontSize: 11,
@@ -904,9 +1639,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   quickChip: {
-    minHeight: 40,
+    minHeight: 38,
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 8,
     borderRadius: TOKENS.radius.button,
     backgroundColor: TOKENS.colors.bgChip,
     borderWidth: 1,
@@ -918,25 +1653,42 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     color: TOKENS.colors.textPrimary,
   },
+  wpHintBox: {
+    padding: 14,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.wattpadBorder,
+    borderLeftWidth: 3,
+    borderLeftColor: TOKENS.colors.brandOrange,
+    borderRadius: TOKENS.radius.card,
+    backgroundColor: TOKENS.colors.bgPrimary,
+    gap: 8,
+  },
   ao3HintBox: {
     padding: 14,
     borderWidth: 1,
-    borderColor: TOKENS.colors.borderHairline,
+    borderColor: TOKENS.colors.ao3Border,
     borderLeftWidth: 3,
     borderLeftColor: TOKENS.colors.ao3Crimson,
     borderRadius: TOKENS.radius.card,
     backgroundColor: TOKENS.colors.bgPrimary,
     gap: 8,
   },
-  ao3HintTitle: {
+  hintTitle: {
     fontSize: 14,
     fontWeight: "700",
     color: TOKENS.colors.textPrimary,
   },
-  ao3HintBody: {
+  hintBody: {
     fontSize: 12,
     color: TOKENS.colors.textSecondary,
     lineHeight: 18,
+  },
+  urlTipText: {
+    fontSize: 11,
+    color: TOKENS.colors.textMuted,
+    lineHeight: 16,
+    textAlign: "center",
+    paddingHorizontal: 8,
   },
   resultsList: {
     paddingBottom: 24,
@@ -947,6 +1699,13 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     gap: 12,
     backgroundColor: TOKENS.colors.bgPrimary,
+    borderLeftWidth: 3,
+  },
+  resultRowWp: {
+    borderLeftColor: TOKENS.colors.brandOrange,
+  },
+  resultRowAo3: {
+    borderLeftColor: TOKENS.colors.ao3Crimson,
   },
   rowPressed: {
     backgroundColor: TOKENS.colors.bgLibraryCanvas,
@@ -954,6 +1713,46 @@ const styles = StyleSheet.create({
   resultBody: {
     flex: 1,
     gap: 3,
+  },
+  resultMetaTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 1,
+  },
+  resultSourcePill: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 2,
+  },
+  resultSourceWp: {
+    backgroundColor: TOKENS.colors.brandOrangeLink,
+  },
+  resultSourceAo3: {
+    backgroundColor: TOKENS.colors.ao3Crimson,
+  },
+  resultSourceText: {
+    fontSize: 9,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    letterSpacing: 0.4,
+  },
+  resultFandom: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "600",
+    color: TOKENS.colors.textSecondary,
+  },
+  resultCompletePill: {
+    backgroundColor: TOKENS.colors.tealDark,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 2,
+  },
+  resultCompleteText: {
+    fontSize: 9,
+    fontWeight: "700",
+    color: "#FFFFFF",
   },
   resultTitle: {
     fontSize: 14,
@@ -1033,12 +1832,12 @@ const styles = StyleSheet.create({
   },
   secondaryBtn: {
     alignSelf: "flex-start",
-    minHeight: 42,
+    minHeight: 40,
     borderWidth: 1,
     borderColor: TOKENS.colors.borderButton,
     backgroundColor: "#FFFFFF",
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 9,
     borderRadius: TOKENS.radius.button,
     justifyContent: "center",
   },
@@ -1054,6 +1853,15 @@ const styles = StyleSheet.create({
   },
   footerSpacer: {
     height: 16,
+  },
+  loadingMoreRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  loadingMoreLabel: {
+    fontSize: 12,
+    color: TOKENS.colors.textSecondary,
   },
   loadMoreErrorText: {
     fontSize: 12,

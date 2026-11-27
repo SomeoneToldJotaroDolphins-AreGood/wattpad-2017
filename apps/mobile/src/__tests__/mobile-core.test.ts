@@ -15,6 +15,8 @@ import {
   computeReadingProgress,
   formatCompactCount,
   getAo3CoverPalette,
+  normalizeProgressFraction,
+  parseDirectWorkInput,
 } from "../utils/format";
 import { resolveCoverUri, toStoredCoverPath } from "../utils/coverPath";
 
@@ -51,6 +53,22 @@ describe("2017 design tokens & formatting", () => {
     assert.equal(computeReadingProgress(0, 10), 0.1);
     assert.equal(computeReadingProgress(9, 10), 1);
     assert.equal(computeReadingProgress(undefined, 10), 0);
+
+    assert.equal(normalizeProgressFraction(0.45, 0, 10), 0.45);
+    assert.equal(normalizeProgressFraction(75, 0, 10), 0.75);
+    assert.equal(normalizeProgressFraction(0, 1, 10), 0.2);
+
+    assert.equal(
+      parseDirectWorkInput("https://www.wattpad.com/story/123456-some-title"),
+      "wp:123456",
+    );
+    assert.equal(
+      parseDirectWorkInput("https://archiveofourown.org/works/987654/chapters/1"),
+      "ao3:987654",
+    );
+    assert.equal(parseDirectWorkInput("wp:4242"), "wp:4242");
+    assert.equal(parseDirectWorkInput("ao3:999"), "ao3:999");
+    assert.equal(parseDirectWorkInput("slow burn fantasy"), null);
   });
 });
 
@@ -721,6 +739,17 @@ describe("WCAG 2.1 contrast compliance", () => {
         TOKENS.colors.readerSepiaSecondary,
         TOKENS.colors.readerSepiaBg,
       ) >= 4.5,
+    );
+    assert.ok(contrastRatio("#FFFFFF", TOKENS.colors.tealDark) >= 4.5);
+    assert.ok(contrastRatio("#FFFFFF", "#5F5A54") >= 4.5);
+    assert.ok(
+      contrastRatio(
+        TOKENS.colors.brandOrangeLink,
+        TOKENS.colors.wattpadTintBg,
+      ) >= 4.5,
+    );
+    assert.ok(
+      contrastRatio(TOKENS.colors.ao3Crimson, TOKENS.colors.ao3TintBg) >= 4.5,
     );
   });
 });

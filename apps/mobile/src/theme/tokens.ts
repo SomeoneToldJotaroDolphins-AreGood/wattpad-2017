@@ -16,6 +16,10 @@ export const TOKENS = {
     notificationRed: "#EF3B3B", // nav_tab_notification_indicator
     /** Used exclusively as a 16px-tall corner AO3 pill on AO3 cards/covers. */
     ao3Crimson: "#990000",
+    wattpadTintBg: "#FFF8EE",
+    wattpadBorder: "#F0D5AC",
+    ao3TintBg: "#FAF2F1",
+    ao3Border: "#E5C6C3",
 
     bgPrimary: "#FFFFFF",
     bgSectionBand: "#EEEDE5", // placeholder_fill

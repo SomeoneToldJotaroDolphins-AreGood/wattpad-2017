@@ -1,3 +1,5 @@
+import { parseWorkId, type WorkId } from "@wattpad2017/shared";
+
 export interface CoverPalette {
   background: string;
   accent: string;
@@ -123,6 +125,52 @@ export function computeReadingProgress(
   if (chapterIndex === undefined || totalParts <= 0) return 0;
   const clamped = Math.max(0, Math.min(chapterIndex + 1, totalParts));
   return Math.max(0, Math.min(1, clamped / totalParts));
+}
+
+/**
+ * Normalizes a saved `percentComplete` (supporting both 0..1 and legacy 0..100 scales)
+ * or falls back to `computeReadingProgress` from chapter index and part count.
+ */
+export function normalizeProgressFraction(
+  percentComplete: number | undefined,
+  chapterIndex: number | undefined,
+  totalParts: number,
+): number {
+  if (
+    percentComplete !== undefined &&
+    Number.isFinite(percentComplete) &&
+    percentComplete > 0
+  ) {
+    const normalized = percentComplete > 1 ? percentComplete / 100 : percentComplete;
+    return Math.min(1, Math.max(0, normalized));
+  }
+  return computeReadingProgress(chapterIndex, totalParts);
+}
+
+/**
+ * Parses a direct Wattpad/AO3 URL or canonical WorkId (`wp:123` / `ao3:456`)
+ * from the search bar so users can jump straight to a story.
+ */
+export function parseDirectWorkInput(raw: string): WorkId | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const parsed = parseWorkId(trimmed);
+  if (parsed && /^\d+$/.test(parsed.sourceId)) {
+    return `${parsed.source === "wattpad" ? "wp" : "ao3"}:${parsed.sourceId}`;
+  }
+
+  const wpMatch = /wattpad\.com\/story\/(\d+)/i.exec(trimmed);
+  if (wpMatch?.[1]) {
+    return `wp:${wpMatch[1]}`;
+  }
+
+  const ao3Match = /archiveofourown\.org\/works\/(\d+)/i.exec(trimmed);
+  if (ao3Match?.[1]) {
+    return `ao3:${ao3Match[1]}`;
+  }
+
+  return null;
 }
 
 /** Human-readable byte size for cache/storage displays. */

@@ -99,7 +99,8 @@ export type SearchSort =
   | 'votes'
   | 'reads'
   | 'updated'
-  | 'words';
+  | 'words'
+  | 'bookmarks';
 
 export type Ao3Rating =
   | 'not_rated'
@@ -108,13 +109,36 @@ export type Ao3Rating =
   | 'mature'
   | 'explicit';
 
+export type Ao3Category =
+  | 'gen'
+  | 'f_m'
+  | 'm_m'
+  | 'f_f'
+  | 'multi'
+  | 'other';
+
 export interface Ao3Filters {
   fandom?: string;
   includeTags?: string[];
   excludeTags?: string[];
+  relationships?: string[];
+  characters?: string[];
+  categories?: Ao3Category[];
   rating?: Ao3Rating;
   warnings?: string[];
   completedOnly?: boolean;
+  singleChapter?: boolean;
+  crossover?: 'include' | 'exclude' | 'only';
+  minWords?: number;
+  maxWords?: number;
+  language?: string;
+}
+
+export interface WattpadFilters {
+  completedOnly?: boolean;
+  freeOnly?: boolean;
+  mature?: 'all' | 'exclude' | 'only';
+  language?: string;
 }
 
 export interface SearchQuery {
@@ -125,6 +149,7 @@ export interface SearchQuery {
   page?: number;
   limit?: number;
   ao3?: Ao3Filters;
+  wattpad?: WattpadFilters;
 }
 
 export interface SearchResult {

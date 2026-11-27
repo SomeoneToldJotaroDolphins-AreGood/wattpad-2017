@@ -60,7 +60,7 @@ import {
   type LibrarySort,
 } from "../../src/store/useConfigStore";
 import { TOKENS } from "../../src/theme/tokens";
-import { computeReadingProgress } from "../../src/utils/format";
+import { normalizeProgressFraction } from "../../src/utils/format";
 
 type LibrarySubTab = "current" | "archive" | "lists";
 
@@ -85,18 +85,12 @@ const SORT_ORDER: readonly LibrarySort[] = [
 ];
 
 function getProgressFraction(record: LibraryWorkRecord): number {
-  if (record.progress) {
-    const raw = record.progress.percentComplete;
-    if (raw > 0) {
-      const normalized = raw > 1 ? raw / 100 : raw;
-      return Math.min(1, Math.max(0, normalized));
-    }
-    return computeReadingProgress(
-      record.progress.chapterIndex,
-      record.work.stats.parts || record.work.chapters.length,
-    );
-  }
-  return 0;
+  if (!record.progress) return 0;
+  return normalizeProgressFraction(
+    record.progress.percentComplete,
+    record.progress.chapterIndex,
+    record.work.stats.parts || record.work.chapters.length,
+  );
 }
 
 function sortWorks(
@@ -160,6 +154,7 @@ export default function LibraryScreen() {
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadWorkProgress | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
+  const modalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastNavKeyRef = useRef<string>("");
 
   useEffect(() => {
@@ -184,6 +179,7 @@ export default function LibraryScreen() {
   useEffect(() => {
     return () => {
       downloadAbortRef.current?.abort();
+      if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
     };
   }, []);
 
@@ -932,7 +928,10 @@ export default function LibraryScreen() {
                   setMenuTarget(null);
                   handleOpenStory(target);
                 }}
-                style={styles.actionRow}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
               >
                 <Text style={styles.actionRowText}>Story Details</Text>
               </Pressable>
@@ -940,7 +939,10 @@ export default function LibraryScreen() {
 
               <Pressable
                 onPress={() => void handleDownloadOffline(menuTarget)}
-                style={styles.actionRow}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
               >
                 <Text style={styles.actionRowText}>Download Offline</Text>
               </Pressable>
@@ -950,10 +952,17 @@ export default function LibraryScreen() {
                 onPress={() => {
                   const target = menuTarget;
                   setMenuTarget(null);
+                  if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
                   // Defer second Modal so iOS UIKit finishes dismissing the action sheet first.
-                  setTimeout(() => setListModalWork(target.work), 180);
+                  modalTimerRef.current = setTimeout(
+                    () => setListModalWork(target.work),
+                    180,
+                  );
                 }}
-                style={styles.actionRow}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
               >
                 <Text style={styles.actionRowText}>Add to Reading List</Text>
               </Pressable>
@@ -961,7 +970,10 @@ export default function LibraryScreen() {
 
               <Pressable
                 onPress={() => void handleMarkCompleted(menuTarget)}
-                style={styles.actionRow}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
               >
                 <Text style={styles.actionRowText}>Mark as Completed</Text>
               </Pressable>
@@ -969,7 +981,10 @@ export default function LibraryScreen() {
 
               <Pressable
                 onPress={() => void handleArchiveToggle(menuTarget)}
-                style={styles.actionRow}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
               >
                 <Text style={styles.actionRowText}>
                   {menuTarget.libraryStatus === "archive"
@@ -981,7 +996,10 @@ export default function LibraryScreen() {
 
               <Pressable
                 onPress={() => handleRemove(menuTarget)}
-                style={styles.actionRow}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
               >
                 <Text style={[styles.actionRowText, styles.actionDestructive]}>
                   Remove from Library
@@ -1037,11 +1055,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: TOKENS.radius.chip,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderHairline,
     backgroundColor: TOKENS.colors.bgChip,
     justifyContent: "center",
   },
   sourceChipActive: {
-    backgroundColor: TOKENS.colors.completedTeal,
+    borderColor: TOKENS.colors.completedTeal,
+    backgroundColor: "#E8F8F8",
   },
   sourceChipText: {
     fontSize: 11,
@@ -1049,7 +1070,8 @@ const styles = StyleSheet.create({
     color: TOKENS.colors.textSecondary,
   },
   sourceChipTextActive: {
-    color: "#FFFFFF",
+    color: TOKENS.colors.tealDark,
+    fontWeight: "700",
   },
   filterBar: {
     paddingHorizontal: 12,
@@ -1283,6 +1305,9 @@ const styles = StyleSheet.create({
   actionRow: {
     paddingHorizontal: 16,
     paddingVertical: 15,
+  },
+  actionRowPressed: {
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   actionRowText: {
     fontSize: 14,
