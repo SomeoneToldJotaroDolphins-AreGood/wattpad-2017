@@ -41,6 +41,13 @@ export function toStoredCoverPath(
       const filename = absMatch[1] ?? "";
       return isSafeFilename(filename) ? `${COVERS_DIR_NAME}/${filename}` : null;
     }
+    if (
+      trimmed.includes("/../") ||
+      trimmed.endsWith("/..") ||
+      trimmed.includes("\\")
+    ) {
+      return null;
+    }
     return trimmed;
   }
 
@@ -60,16 +67,13 @@ export function resolveCoverUri(
   if (!trimmed) return null;
 
   const normalized = toStoredCoverPath(trimmed);
-  if (normalized?.startsWith(`${COVERS_DIR_NAME}/`)) {
+  if (!normalized) return null;
+  if (normalized.startsWith(`${COVERS_DIR_NAME}/`)) {
     const base = documentDirUri.endsWith("/")
       ? documentDirUri
       : `${documentDirUri}/`;
     return `${base}${normalized}`;
   }
 
-  if (trimmed.startsWith("file://")) {
-    return trimmed;
-  }
-
-  return null;
+  return normalized;
 }

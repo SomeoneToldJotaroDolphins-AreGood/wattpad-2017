@@ -116,6 +116,7 @@ function getPreviewTags(work: UnifiedWork): string[] {
 const AO3_SORT_OPTIONS: Array<{ key: SearchSort; label: string }> = [
   { key: "votes", label: "Kudos" },
   { key: "updated", label: "Updated" },
+  { key: "new", label: "Date Posted" },
   { key: "bookmarks", label: "Bookmarks" },
   { key: "reads", label: "Hits" },
   { key: "words", label: "Words" },
@@ -136,6 +137,7 @@ const DEFAULT_SORT_OPTIONS: Array<{ key: SearchSort; label: string }> = [
   { key: "votes", label: "Votes/Kudos" },
   { key: "reads", label: "Reads/Hits" },
   { key: "updated", label: "Updated" },
+  { key: "new", label: "Newest" },
 ];
 
 function getSortOptionsForSource(
@@ -162,6 +164,10 @@ interface ActiveFilterChipItem {
   label: string;
   tone: "tag" | "ao3" | "wp";
   onRemove: () => void;
+}
+
+function SearchItemSeparator() {
+  return <View style={styles.hairline} />;
 }
 
 export default function SearchScreen() {
@@ -440,6 +446,7 @@ export default function SearchScreen() {
       setLoadingMore(false);
       setResults([]);
       setTotalCount(null);
+      setWarnings([]);
       setHasSearched(false);
       setErrorMsg(null);
       setLoadMoreError(null);
@@ -499,7 +506,11 @@ export default function SearchScreen() {
     nextSort: SearchSort,
   ) => {
     lastParamsKeyRef.current = "";
-    const nextSource: SourceFilter = source === "wattpad" ? "ao3" : source;
+    const nextSource: SourceFilter =
+      source === "wattpad" ||
+      (source === "all" && !DEFAULT_SORT_OPTIONS.some((o) => o.key === nextSort))
+        ? "ao3"
+        : source;
     const nextQ = inputText.trim();
     const coercedSort = coerceSortForSource(nextSort, nextSource);
     setSource(nextSource);
@@ -524,7 +535,11 @@ export default function SearchScreen() {
     nextSort: SearchSort,
   ) => {
     lastParamsKeyRef.current = "";
-    const nextSource: SourceFilter = source === "ao3" ? "wattpad" : source;
+    const nextSource: SourceFilter =
+      source === "ao3" ||
+      (source === "all" && !DEFAULT_SORT_OPTIONS.some((o) => o.key === nextSort))
+        ? "wattpad"
+        : source;
     const nextQ = inputText.trim();
     const coercedSort = coerceSortForSource(nextSort, nextSource);
     setSource(nextSource);
@@ -581,22 +596,35 @@ export default function SearchScreen() {
     });
   };
 
-  const applyFilterUpdate = (
-    nextTag: string,
-    nextAo3: Ao3Filters,
-    nextWp: WattpadFilters,
-  ) => {
-    lastParamsKeyRef.current = "";
-    setActiveTag(nextTag);
-    setAo3Filters(nextAo3);
-    setWattpadFilters(nextWp);
+  const applyFilterUpdate = useCallback(
+    (nextTag: string, nextAo3: Ao3Filters, nextWp: WattpadFilters) => {
+      lastParamsKeyRef.current = "";
+      setActiveTag(nextTag);
+      setAo3Filters(nextAo3);
+      setWattpadFilters(nextWp);
+      void runSearch({
+        q: submittedQuery,
+        tag: nextTag,
+        source,
+        sort,
+        ao3: nextAo3,
+        wattpad: nextWp,
+        targetPage: 1,
+        append: false,
+        allowEmptyBrowse: browseMode,
+      });
+    },
+    [submittedQuery, source, sort, browseMode, runSearch],
+  );
+
+  const handleRetry = () => {
     void runSearch({
       q: submittedQuery,
-      tag: nextTag,
+      tag: activeTag,
       source,
       sort,
-      ao3: nextAo3,
-      wattpad: nextWp,
+      ao3: ao3Filters,
+      wattpad: wattpadFilters,
       targetPage: 1,
       append: false,
       allowEmptyBrowse: browseMode,
@@ -835,7 +863,7 @@ export default function SearchScreen() {
     }
 
     return chips;
-  }, [activeTag, ao3Filters, wattpadFilters, source]);
+  }, [activeTag, ao3Filters, wattpadFilters, source, applyFilterUpdate]);
 
   const renderResultRow = ({ item }: { item: UnifiedWork }) => {
     const isAo3 = item.source === "ao3";
@@ -1142,7 +1170,7 @@ export default function SearchScreen() {
           <Text style={styles.errorTitle}>Search Unavailable</Text>
           <Text style={styles.centeredText}>{errorMsg}</Text>
           <View style={styles.errorBtnRow}>
-            <Pressable style={styles.primaryBtn} onPress={handleSubmit}>
+            <Pressable style={styles.primaryBtn} onPress={handleRetry}>
               <Text style={styles.primaryBtnText}>RETRY</Text>
             </Pressable>
           </View>
@@ -1232,7 +1260,10 @@ export default function SearchScreen() {
                 style={styles.secondaryBtn}
                 accessibilityRole="button"
                 onPress={() => {
-                  if (source === "all") setSource("wattpad");
+                  if (source === "all") {
+                    setSource("wattpad");
+                    setSort((prev) => coerceSortForSource(prev, "wattpad"));
+                  }
                   setWpFilterSheetOpen(true);
                 }}
               >
@@ -1255,7 +1286,10 @@ export default function SearchScreen() {
                 style={styles.secondaryBtn}
                 accessibilityRole="button"
                 onPress={() => {
-                  if (source === "all") setSource("ao3");
+                  if (source === "all") {
+                    setSource("ao3");
+                    setSort((prev) => coerceSortForSource(prev, "ao3"));
+                  }
                   setAo3FilterSheetOpen(true);
                 }}
               >
@@ -1274,7 +1308,7 @@ export default function SearchScreen() {
           data={results}
           keyExtractor={(item) => item.id}
           renderItem={renderResultRow}
-          ItemSeparatorComponent={() => <View style={styles.hairline} />}
+          ItemSeparatorComponent={SearchItemSeparator}
           contentContainerStyle={styles.resultsList}
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.4}

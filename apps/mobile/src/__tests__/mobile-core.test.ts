@@ -795,6 +795,8 @@ describe("coverPath sandbox-safe cover persistence", () => {
     assert.equal(toStoredCoverPath("https://img.wattpad.com/1.jpg"), null);
     assert.equal(toStoredCoverPath(""), null);
     assert.equal(resolveCoverUri("covers/../secret.txt", docDir), null);
+    assert.equal(resolveCoverUri("file:///tmp/covers/..", docDir), null);
+    assert.equal(resolveCoverUri("file:///tmp/../secret.png", docDir), null);
     assert.equal(resolveCoverUri("https://img.wattpad.com/1.jpg", docDir), null);
     assert.equal(resolveCoverUri(null, docDir), null);
   });

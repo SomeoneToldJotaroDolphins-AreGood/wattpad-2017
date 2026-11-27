@@ -110,6 +110,10 @@ function getPreviewTags(work: UnifiedWork): string[] {
   return combined.slice(0, 3);
 }
 
+function FeedItemSeparator() {
+  return <View style={styles.hairline} />;
+}
+
 export default function HomeScreen() {
   const router = useRouter();
   const { width: windowWidth } = useWindowDimensions();
@@ -372,7 +376,7 @@ export default function HomeScreen() {
         ? "More on Archive of Our Own"
         : "Keep Exploring";
 
-  const renderFeedHeader = () => (
+  const feedHeaderElement = (
     <View>
       {/* Continue Reading (SQLite offline-first) */}
       <StoryCarousel
@@ -658,47 +662,36 @@ export default function HomeScreen() {
     </View>
   );
 
-  const renderFeedFooter = () => {
-    if (feedQuery.isFetchingNextPage || (feedQuery.isLoading && feedItems.length === 0)) {
-      return (
-        <View style={styles.feedFooter}>
-          <ActivityIndicator size="small" color={TOKENS.colors.brandOrange} />
-          <Text style={styles.feedFooterText}>Loading more stories…</Text>
-        </View>
-      );
-    }
-
-    if (feedQuery.isFetchNextPageError || (feedQuery.isError && feedItems.length > 0)) {
-      return (
-        <View style={styles.feedFooter}>
-          <Text style={styles.feedErrorText}>
-            {feedQuery.error instanceof Error
-              ? feedQuery.error.message
-              : "Could not load more stories."}
-          </Text>
-          <Pressable
-            style={styles.retryPillBtn}
-            onPress={() => void feedQuery.fetchNextPage()}
-            accessibilityRole="button"
-          >
-            <Text style={styles.retryPillText}>RETRY</Text>
-          </Pressable>
-        </View>
-      );
-    }
-
-    if (!feedQuery.hasNextPage && feedItems.length > 0) {
-      return (
-        <View style={styles.feedFooter}>
-          <Text style={styles.feedFooterText}>
-            You've reached the end of this feed.
-          </Text>
-        </View>
-      );
-    }
-
-    return <View style={styles.feedFooterSpacer} />;
-  };
+  const feedFooterElement =
+    feedQuery.isFetchingNextPage || (feedQuery.isLoading && feedItems.length === 0) ? (
+      <View style={styles.feedFooter}>
+        <ActivityIndicator size="small" color={TOKENS.colors.brandOrange} />
+        <Text style={styles.feedFooterText}>Loading more stories…</Text>
+      </View>
+    ) : feedQuery.isFetchNextPageError || (feedQuery.isError && feedItems.length > 0) ? (
+      <View style={styles.feedFooter}>
+        <Text style={styles.feedErrorText}>
+          {feedQuery.error instanceof Error
+            ? feedQuery.error.message
+            : "Could not load more stories."}
+        </Text>
+        <Pressable
+          style={styles.retryPillBtn}
+          onPress={() => void feedQuery.fetchNextPage()}
+          accessibilityRole="button"
+        >
+          <Text style={styles.retryPillText}>RETRY</Text>
+        </Pressable>
+      </View>
+    ) : !feedQuery.hasNextPage && feedItems.length > 0 ? (
+      <View style={styles.feedFooter}>
+        <Text style={styles.feedFooterText}>
+          You've reached the end of this feed.
+        </Text>
+      </View>
+    ) : (
+      <View style={styles.feedFooterSpacer} />
+    );
 
   return (
     <View style={styles.screen}>
@@ -814,9 +807,9 @@ export default function HomeScreen() {
                 onPress={() => handleOpenStory(item)}
               />
             )}
-            ItemSeparatorComponent={() => <View style={styles.hairline} />}
-            ListHeaderComponent={renderFeedHeader}
-            ListFooterComponent={renderFeedFooter}
+            ItemSeparatorComponent={FeedItemSeparator}
+            ListHeaderComponent={feedHeaderElement}
+            ListFooterComponent={feedFooterElement}
             ListEmptyComponent={
               feedQuery.isError && !feedQuery.isLoading ? (
                 <View style={styles.feedEmptyBox}>

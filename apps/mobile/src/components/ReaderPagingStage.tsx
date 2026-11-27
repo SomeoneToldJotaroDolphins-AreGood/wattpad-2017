@@ -45,6 +45,7 @@ interface ActiveTransition {
   target: TransitionTarget;
   direction: PagingDirection;
   interactive: boolean;
+  committing?: boolean;
 }
 
 export interface ReaderPagingStageProps {
@@ -143,7 +144,6 @@ export function ReaderPagingStage({
   onPageChangeRef.current = onPageChange;
   onNavigateChapterRef.current = onNavigateChapter;
   onDismissChromeRef.current = onDismissChrome;
-  transitionRef.current = transition;
 
   useEffect(() => {
     let active = true;
@@ -240,7 +240,10 @@ export function ReaderPagingStage({
       const inFlight = transitionRef.current;
       if (inFlight) {
         progress.stopAnimation();
-        if (!inFlight.interactive && inFlight.target.kind === "page") {
+        if (
+          (!inFlight.interactive || inFlight.committing) &&
+          inFlight.target.kind === "page"
+        ) {
           baseIndex = inFlight.target.index;
           onPageChangeRef.current(baseIndex);
         }
@@ -319,9 +322,13 @@ export function ReaderPagingStage({
           setTransition(nextTransition);
         },
         onPanResponderMove: (_, gesture) => {
-          if (Math.abs(gesture.dx) <= 4 && transitionRef.current) return;
-          const direction: PagingDirection = gesture.dx < 0 ? "next" : "prev";
           let active = transitionRef.current;
+          const direction: PagingDirection =
+            Math.abs(gesture.dx) <= 4 && active
+              ? active.direction
+              : gesture.dx < 0
+                ? "next"
+                : "prev";
           if (!active || active.direction !== direction) {
             const fromIndex = pageIndexRef.current;
             const target = resolveTarget(fromIndex, direction);
@@ -334,8 +341,12 @@ export function ReaderPagingStage({
             transitionRef.current = active;
             setTransition(active);
           }
+          const alignedDx =
+            active.direction === "next"
+              ? Math.min(0, gesture.dx)
+              : Math.max(0, gesture.dx);
           const nextP = computeDragProgress(
-            gesture.dx,
+            alignedDx,
             stageSizeRef.current.width,
             active.target.kind !== "boundary",
           );
@@ -365,6 +376,7 @@ export function ReaderPagingStage({
               commitTransitionTarget(active.target);
               return;
             }
+            active.committing = true;
             const remainingMs = Math.max(
               140,
               Math.round((1 - currentP) * 260),
@@ -404,6 +416,13 @@ export function ReaderPagingStage({
         onPanResponderTerminate: () => {
           const active = transitionRef.current;
           if (!active) return;
+          if (reduceMotionRef.current) {
+            progress.setValue(0);
+            progressNumRef.current = 0;
+            transitionRef.current = null;
+            setTransition(null);
+            return;
+          }
           const currentP = progressNumRef.current;
           Animated.timing(progress, {
             toValue: 0,
@@ -496,67 +515,81 @@ export function ReaderPagingStage({
     const w = Math.max(stageSize.width, 320);
     const sign = active.direction === "next" ? 1 : -1;
 
-    const outgoingStyle = {
-      transform: [
-        { perspective: DUO_ANIMATION_CONFIG.perspective },
-        {
-          translateX: progress.interpolate({
+    const outgoingStyle = reduceMotion
+      ? {
+          opacity: progress.interpolate({
             inputRange: [0, 1],
-            outputRange: [0, -sign * w * DUO_ANIMATION_CONFIG.outgoingShiftRatio],
+            outputRange: [1, 0],
           }),
-        },
-        {
-          scale: progress.interpolate({
-            inputRange: [0, 1],
-            outputRange: [1, DUO_ANIMATION_CONFIG.outgoingScaleEnd],
+        }
+      : {
+          transform: [
+            { perspective: DUO_ANIMATION_CONFIG.perspective },
+            {
+              translateX: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, -sign * w * DUO_ANIMATION_CONFIG.outgoingShiftRatio],
+              }),
+            },
+            {
+              scale: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, DUO_ANIMATION_CONFIG.outgoingScaleEnd],
+              }),
+            },
+            {
+              rotateY: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [
+                  "0deg",
+                  `${-sign * DUO_ANIMATION_CONFIG.outgoingRotateDeg}deg`,
+                ],
+              }),
+            },
+          ],
+          opacity: progress.interpolate({
+            inputRange: [0, 0.15, 0.72, 1],
+            outputRange: [1, 0.96, 0.14, 0],
           }),
-        },
-        {
-          rotateY: progress.interpolate({
-            inputRange: [0, 1],
-            outputRange: [
-              "0deg",
-              `${-sign * DUO_ANIMATION_CONFIG.outgoingRotateDeg}deg`,
-            ],
-          }),
-        },
-      ],
-      opacity: progress.interpolate({
-        inputRange: [0, 0.15, 0.72, 1],
-        outputRange: [1, 0.96, 0.14, 0],
-      }),
-    };
+        };
 
-    const incomingStyle = {
-      transform: [
-        { perspective: DUO_ANIMATION_CONFIG.perspective },
-        {
-          translateX: progress.interpolate({
+    const incomingStyle = reduceMotion
+      ? {
+          opacity: progress.interpolate({
             inputRange: [0, 1],
-            outputRange: [sign * w * DUO_ANIMATION_CONFIG.incomingShiftRatio, 0],
+            outputRange: [0, 1],
           }),
-        },
-        {
-          scale: progress.interpolate({
-            inputRange: [0, 1],
-            outputRange: [DUO_ANIMATION_CONFIG.incomingScaleStart, 1],
+        }
+      : {
+          transform: [
+            { perspective: DUO_ANIMATION_CONFIG.perspective },
+            {
+              translateX: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [sign * w * DUO_ANIMATION_CONFIG.incomingShiftRatio, 0],
+              }),
+            },
+            {
+              scale: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [DUO_ANIMATION_CONFIG.incomingScaleStart, 1],
+              }),
+            },
+            {
+              rotateY: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [
+                  `${sign * DUO_ANIMATION_CONFIG.incomingRotateDeg}deg`,
+                  "0deg",
+                ],
+              }),
+            },
+          ],
+          opacity: progress.interpolate({
+            inputRange: [0, 0.14, 0.82, 1],
+            outputRange: [0, 0.15, 0.96, 1],
           }),
-        },
-        {
-          rotateY: progress.interpolate({
-            inputRange: [0, 1],
-            outputRange: [
-              `${sign * DUO_ANIMATION_CONFIG.incomingRotateDeg}deg`,
-              "0deg",
-            ],
-          }),
-        },
-      ],
-      opacity: progress.interpolate({
-        inputRange: [0, 0.14, 0.82, 1],
-        outputRange: [0, 0.15, 0.96, 1],
-      }),
-    };
+        };
 
     const outgoingFrostOpacity = progress.interpolate({
       inputRange: [0, 0.55, 1],
@@ -681,7 +714,7 @@ export function ReaderPagingStage({
                       { color: palette.secondary },
                     ]}
                   >
-                    Release to continue
+                    {active.interactive ? "Release to continue" : "Opening…"}
                   </Text>
                 </View>
               )}
@@ -699,43 +732,45 @@ export function ReaderPagingStage({
         ) : null}
 
         {/* Layer 3: Sweeping specular glass sheen & hinge highlight */}
-        <Animated.View
-          style={[
-            styles.sheenLayer,
-            {
-              width: sheenWidth,
-              left: (w - sheenWidth) / 2,
-              opacity: sheenOpacity,
-              transform: [{ translateX: sheenTranslateX }],
-            },
-          ]}
-        >
-          <Svg width="100%" height="100%">
-            <Defs>
-              <LinearGradient
-                id="duo-specular-sheen"
-                x1="0%"
-                y1="0%"
-                x2="100%"
-                y2="0%"
-              >
-                <Stop offset="0%" stopColor={visuals.sheenColor} stopOpacity={0} />
-                <Stop
-                  offset="48%"
-                  stopColor={visuals.sheenColor}
-                  stopOpacity={visuals.sheenPeakOpacity}
-                />
-                <Stop
-                  offset="52%"
-                  stopColor={visuals.creaseColor}
-                  stopOpacity={visuals.sheenPeakOpacity}
-                />
-                <Stop offset="100%" stopColor={visuals.sheenColor} stopOpacity={0} />
-              </LinearGradient>
-            </Defs>
-            <Rect width="100%" height="100%" fill="url(#duo-specular-sheen)" />
-          </Svg>
-        </Animated.View>
+        {!reduceMotion ? (
+          <Animated.View
+            style={[
+              styles.sheenLayer,
+              {
+                width: sheenWidth,
+                left: (w - sheenWidth) / 2,
+                opacity: sheenOpacity,
+                transform: [{ translateX: sheenTranslateX }],
+              },
+            ]}
+          >
+            <Svg width="100%" height="100%">
+              <Defs>
+                <LinearGradient
+                  id="duo-specular-sheen"
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="0%"
+                >
+                  <Stop offset="0%" stopColor={visuals.sheenColor} stopOpacity={0} />
+                  <Stop
+                    offset="48%"
+                    stopColor={visuals.sheenColor}
+                    stopOpacity={visuals.sheenPeakOpacity}
+                  />
+                  <Stop
+                    offset="52%"
+                    stopColor={visuals.creaseColor}
+                    stopOpacity={visuals.sheenPeakOpacity}
+                  />
+                  <Stop offset="100%" stopColor={visuals.sheenColor} stopOpacity={0} />
+                </LinearGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill="url(#duo-specular-sheen)" />
+            </Svg>
+          </Animated.View>
+        ) : null}
       </View>
     );
   };
