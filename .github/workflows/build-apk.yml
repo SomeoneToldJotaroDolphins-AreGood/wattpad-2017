@@ -19,9 +19,14 @@ on:
           - arm64-v8a,armeabi-v7a
           - armeabi-v7a,arm64-v8a,x86,x86_64
       publish_release:
-        description: Also upload the APK to a GitHub Release
+        description: Also publish the APK to a new GitHub Release
         type: boolean
-        default: false
+        default: true
+      release_tag:
+        description: Optional custom release tag (leave blank to auto-create v<version>-build.<run_number>)
+        type: string
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -56,6 +61,7 @@ jobs:
         env:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_ARCHS: ${{ inputs.architectures }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./apps/mobile/app.json').expo.version")"
@@ -67,12 +73,17 @@ jobs:
             GRADLE_TASK="assembleRelease"
           fi
           ARCHS="${INPUT_ARCHS:-arm64-v8a,armeabi-v7a}"
+          CUSTOM_TAG="$(printf '%s' "${INPUT_RELEASE_TAG:-}" | xargs)"
+          SHORT_SHA="${GITHUB_SHA::7}"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
+          elif [ -n "$CUSTOM_TAG" ]; then
+            TAG="$CUSTOM_TAG"
           else
-            TAG="v${VERSION}"
+            TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
           fi
-          APK_NAME="wattpad-2017-v${VERSION}-${BUILD_TYPE}.apk"
+          SAFE_TAG="${TAG//\//-}"
+          APK_NAME="wattpad-2017-${SAFE_TAG}-${BUILD_TYPE}.apk"
 
           {
             echo "version=$VERSION"
@@ -81,6 +92,7 @@ jobs:
             echo "archs=$ARCHS"
             echo "tag=$TAG"
             echo "apk_name=$APK_NAME"
+            echo "short_sha=$SHORT_SHA"
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
@@ -266,12 +278,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
           APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          ARCHS: ${{ steps.meta.outputs.archs }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
+          set -euo pipefail
           APK="dist-apk/${APK_NAME}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --clobber
           else
-            gh release create "$TAG" "$APK" \
-              --title "Wattpad 2017 $TAG" \
-              --notes "Android APK built via GitHub Actions (debug-keystore signed, sideload only)."
+            CREATE_ARGS=(
+              --title "Wattpad 2017 $TAG"
+              --notes "Android APK built from \`${SHORT_SHA}\` (${BUILD_TYPE}, ${ARCHS}) via GitHub Actions (debug-keystore signed, sideload only)."
+            )
+            if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+              CREATE_ARGS+=(--target "${GITHUB_SHA}")
+            fi
+            gh release create "$TAG" "$APK" "${CREATE_ARGS[@]}"
           fi
