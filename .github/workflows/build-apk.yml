@@ -23,7 +23,7 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: Optional custom release tag (leave blank to auto-create v<version>-build.<run_number>)
+        description: Optional custom release tag (leave blank to auto-create v<version>-android-build.<run_number>)
         type: string
         required: false
         default: ''
@@ -80,7 +80,7 @@ jobs:
           elif [ -n "$CUSTOM_TAG" ]; then
             TAG="$CUSTOM_TAG"
           else
-            TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+            TAG="v${VERSION}-android-build.${GITHUB_RUN_NUMBER}"
           fi
           SAFE_TAG="${TAG//\//-}"
           APK_NAME="wattpad-2017-${SAFE_TAG}-${BUILD_TYPE}.apk"
@@ -287,12 +287,18 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --clobber
           else
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              NOTES="Built from \`${SHORT_SHA}\` via GitHub Actions (sideload builds)."
+            else
+              NOTES="Android APK built from \`${SHORT_SHA}\` (${BUILD_TYPE}, ${ARCHS}) via GitHub Actions (debug-keystore signed, sideload only)."
+            fi
             CREATE_ARGS=(
               --title "Wattpad 2017 $TAG"
-              --notes "Android APK built from \`${SHORT_SHA}\` (${BUILD_TYPE}, ${ARCHS}) via GitHub Actions (debug-keystore signed, sideload only)."
+              --notes "$NOTES"
             )
             if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
               CREATE_ARGS+=(--target "${GITHUB_SHA}")
             fi
-            gh release create "$TAG" "$APK" "${CREATE_ARGS[@]}"
+            gh release create "$TAG" "$APK" "${CREATE_ARGS[@]}" \
+              || gh release upload "$TAG" "$APK" --clobber
           fi

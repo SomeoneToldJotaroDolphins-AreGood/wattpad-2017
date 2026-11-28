@@ -227,9 +227,14 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ARTIFACT" --clobber
           else
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              NOTES="Built from \`${SHORT_SHA}\` via GitHub Actions (sideload builds)."
+            else
+              NOTES="iOS artifact built from \`${SHORT_SHA}\` (${BUILD_TYPE}, ${TARGET}) via GitHub Actions (unsigned iOS build for sideloading)."
+            fi
             CREATE_ARGS=(
               --title "Wattpad 2017 $TAG"
-              --notes "iOS artifact built from \`${SHORT_SHA}\` (${BUILD_TYPE}, ${TARGET}) via GitHub Actions (unsigned iOS build for sideloading)."
+              --notes "$NOTES"
             )
             if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
               CREATE_ARGS+=(--target "${GITHUB_SHA}")
