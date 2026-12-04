@@ -1,5 +1,5 @@
 // Inject ccache as the C/C++ compiler launcher for all Android CMake builds in CI.
-def ccacheLauncher = System.getenv('CCACHE_BIN') ?: 'ccache'
+String ccacheLauncher = (System.getenv('CCACHE_BIN') ?: 'ccache').toString()
 
 gradle.beforeProject { proj ->
   ['com.android.application', 'com.android.library'].each { pluginId ->
@@ -8,11 +8,11 @@ gradle.beforeProject { proj ->
       if (androidComponents != null) {
         androidComponents.finalizeDsl { ext ->
           def args = ext.defaultConfig.externalNativeBuild.cmake.arguments
-          if (!args.any { it.startsWith('-DCMAKE_C_COMPILER_LAUNCHER=') }) {
-            args.add("-DCMAKE_C_COMPILER_LAUNCHER=${ccacheLauncher}")
+          if (!args.any { it.toString().startsWith('-DCMAKE_C_COMPILER_LAUNCHER=') }) {
+            args.add(('-DCMAKE_C_COMPILER_LAUNCHER=' + ccacheLauncher).toString())
           }
-          if (!args.any { it.startsWith('-DCMAKE_CXX_COMPILER_LAUNCHER=') }) {
-            args.add("-DCMAKE_CXX_COMPILER_LAUNCHER=${ccacheLauncher}")
+          if (!args.any { it.toString().startsWith('-DCMAKE_CXX_COMPILER_LAUNCHER=') }) {
+            args.add(('-DCMAKE_CXX_COMPILER_LAUNCHER=' + ccacheLauncher).toString())
           }
         }
       }
