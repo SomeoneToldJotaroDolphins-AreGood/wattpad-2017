@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -53,12 +53,25 @@ export default function SettingsScreen() {
   } | null>(null);
   const [cacheSize, setCacheSize] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const proxyTestAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setCookie(storedCookie);
+  }, [storedCookie]);
+
+  useEffect(() => {
     setDisplayNameLocal(storedName);
+  }, [storedName]);
+
+  useEffect(() => {
     setProxyUrl(storedProxyUrl);
-  }, [storedCookie, storedName, storedProxyUrl]);
+  }, [storedProxyUrl]);
+
+  useEffect(() => {
+    return () => {
+      proxyTestAbortRef.current?.abort();
+    };
+  }, []);
 
   const refreshCacheSize = useCallback(() => {
     void getCoverCacheSize()
@@ -86,13 +99,15 @@ export default function SettingsScreen() {
   }, [cookie, setAo3Cookie]);
 
   const handleSaveName = useCallback(async () => {
+    const clean = displayName.trim() || "Reader";
+    if (clean === storedName) return;
     setBusy("name");
     try {
-      await setDisplayName(displayName);
+      await setDisplayName(clean);
     } finally {
       setBusy(null);
     }
-  }, [displayName, setDisplayName]);
+  }, [displayName, storedName, setDisplayName]);
 
   const handleSaveProxy = useCallback(async () => {
     const trimmed = proxyUrl.trim();
@@ -136,11 +151,21 @@ export default function SettingsScreen() {
       return;
     }
 
+    proxyTestAbortRef.current?.abort();
+    const controller = new AbortController();
+    proxyTestAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 10_000);
+
     setBusy("proxy-test");
     setProxyTestMsg(null);
     try {
       const res = await fetch(`${effective}/health`, {
         headers: { Accept: "application/json" },
+        signal: controller.signal,
       });
       if (!res.ok) {
         setProxyTestMsg({
@@ -159,11 +184,20 @@ export default function SettingsScreen() {
         });
       }
     } catch (err) {
+      if (controller.signal.aborted && !timedOut) return;
       setProxyTestMsg({
         ok: false,
-        text: err instanceof Error ? err.message : "Could not reach proxy.",
+        text: timedOut
+          ? "Proxy health check timed out after 10s."
+          : err instanceof Error
+            ? err.message
+            : "Could not reach proxy.",
       });
     } finally {
+      clearTimeout(timeoutId);
+      if (proxyTestAbortRef.current === controller) {
+        proxyTestAbortRef.current = null;
+      }
       setBusy(null);
     }
   }, [proxyUrl, defaultProxyUrl]);

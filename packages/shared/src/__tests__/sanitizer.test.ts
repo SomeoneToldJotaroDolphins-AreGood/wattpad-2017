@@ -170,6 +170,12 @@ describe('Security, XSS, and malformed HTML resilience', () => {
       { index: 2, html: 'After' },
     ]);
   });
+
+  it('decodes literary punctuation and case-sensitive Latin-1 entities', () => {
+    expect(
+      stripHtmlToText('<p>&laquo;&Eacute;lan &amp; caf&eacute;&raquo; &bull; A&NBSP;B</p>'),
+    ).toBe('«Élan & café» • A B');
+  });
 });
 
 describe('Media URL rewriting, sponsored filter, and WorkId helpers', () => {

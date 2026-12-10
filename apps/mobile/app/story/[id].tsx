@@ -143,12 +143,7 @@ export default function StoryDetailScreen() {
     const syncKey = `${remoteQuery.data.id}:${remoteQuery.dataUpdatedAt}`;
     if (lastSyncedRef.current === syncKey) return;
     lastSyncedRef.current = syncKey;
-    void upsertWork(remoteQuery.data, {
-      libraryStatus: localRecord.libraryStatus,
-      localCoverUri: localRecord.localCoverUri,
-      hasUnreadUpdate: localRecord.hasUnreadUpdate,
-      lastReadAt: localRecord.lastReadAt,
-    })
+    void upsertWork(remoteQuery.data)
       .then(() => loadLocalState())
       .catch(() => {
         // Non-fatal: cached local metadata remains intact.
@@ -207,11 +202,12 @@ export default function StoryDetailScreen() {
   const totalChapters = work
     ? work.chapters.length || work.stats.parts
     : 0;
+  const readableChapters = work
+    ? work.chapters.filter((ch) => !ch.isLocked)
+    : [];
   const allDownloaded =
-    Boolean(work) &&
-    work !== null &&
-    work.chapters.length > 0 &&
-    work.chapters.every((ch) => downloadedIds.has(ch.id));
+    readableChapters.length > 0 &&
+    readableChapters.every((ch) => downloadedIds.has(ch.id));
 
   const coverHeroSource = useMemo(() => {
     if (!work) return null;
@@ -293,10 +289,7 @@ export default function StoryDetailScreen() {
 
     // Ensure story metadata is persisted in SQLite so progress & offline cache work.
     try {
-      await upsertWork(work, {
-        libraryStatus: localRecord?.libraryStatus ?? "current",
-        localCoverUri: localRecord?.localCoverUri ?? null,
-      });
+      await upsertWork(work);
       await loadLocalState();
     } catch {
       // Proceed to reader even if local library upsert fails transiently.
@@ -440,6 +433,7 @@ export default function StoryDetailScreen() {
             text: "Remove",
             style: "destructive",
             onPress: () => {
+              downloadAbortRef.current?.abort();
               const coverUri = localRecord?.localCoverUri;
               void removeWorkFromLibrary(work.id)
                 .then(() => {
@@ -518,7 +512,7 @@ export default function StoryDetailScreen() {
     );
   }
 
-  const ao3Palette = getAo3CoverPalette(work.tags.fandoms, work.title);
+  const ao3Palette = getAo3CoverPalette(work.tags.fandoms, work.id);
   const summaryText = stripHtmlToText(work.summary);
   const currentChapterIndex = localRecord?.progress?.chapterIndex ?? -1;
   const authorInitial = (work.author.name.trim()[0] ?? "?").toUpperCase();

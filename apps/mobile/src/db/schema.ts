@@ -341,7 +341,7 @@ function mapWorkRow(row: WorkJoinedRow): LibraryWorkRecord {
 const WORK_SELECT_SQL = `
   SELECT
     w.*,
-    (SELECT COUNT(*) FROM chapters c WHERE c.work_id = w.id) AS downloaded_chapters,
+    (SELECT COUNT(*) FROM chapters c WHERE c.work_id = w.id AND c.locked = 0 AND c.paragraphs_json != '[]') AS downloaded_chapters,
     rp.chapter_id AS progress_chapter_id,
     rp.chapter_index AS progress_chapter_index,
     rp.scroll_offset AS progress_scroll_offset,
@@ -582,7 +582,7 @@ export async function getDownloadedChapterIds(
 ): Promise<string[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<{ id: string }>(
-    `SELECT id FROM chapters WHERE work_id = ?`,
+    `SELECT id FROM chapters WHERE work_id = ? AND locked = 0 AND paragraphs_json != '[]'`,
     [workId],
   );
   return rows.map((r) => r.id);
@@ -628,6 +628,10 @@ export async function upsertReadingProgress(
       await db.runAsync(
         `UPDATE works SET last_read_at = ?, has_unread_update = 0 WHERE id = ?`,
         [now, progress.workId],
+      );
+      await db.runAsync(
+        `UPDATE update_events SET seen = 1 WHERE work_id = ? AND seen = 0`,
+        [progress.workId],
       );
     }
   };
@@ -815,7 +819,7 @@ export async function countChaptersRead(): Promise<number> {
 export async function countDownloadedChapters(): Promise<number> {
   const db = await getDatabase();
   const row = await db.getFirstAsync<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM chapters`,
+    `SELECT COUNT(*) AS count FROM chapters WHERE locked = 0 AND paragraphs_json != '[]'`,
   );
   return row?.count ?? 0;
 }
@@ -890,12 +894,7 @@ export async function exportLibraryBackup(): Promise<LibraryBackup> {
   const records = await getLibraryWorks();
   const works: BackupWorkEntry[] = [];
   for (const record of records) {
-    const ids = await getDownloadedChapterIds(record.work.id);
-    const chapters: UnifiedChapter[] = [];
-    for (const id of ids) {
-      const chapter = await getChapter(id, record.work.id);
-      if (chapter) chapters.push(chapter);
-    }
+    const chapters = await getChaptersForWork(record.work.id);
     works.push({
       work: record.work,
       libraryStatus: record.libraryStatus,

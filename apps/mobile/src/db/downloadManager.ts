@@ -4,6 +4,7 @@ import { apiClient } from "../api/client";
 import { toStoredCoverPath } from "../utils/coverPath";
 import {
   createSerialQueue,
+  createWorkDownloadCoordinator,
   defaultSleep,
   downloadWorkOfflineWithDeps,
   type DownloadDeps,
@@ -69,24 +70,10 @@ const defaultDeps: DownloadDeps = {
 };
 
 const enqueueAo3Download = createSerialQueue();
-const activeWorkDownloads = new Map<WorkId, Promise<DownloadWorkResult>>();
 
-export function downloadWorkOffline(
-  work: UnifiedWork,
-  options?: DownloadWorkOptions,
-): Promise<DownloadWorkResult> {
-  const existing = activeWorkDownloads.get(work.id);
-  if (existing) {
-    return existing;
-  }
-
-  const run = () => downloadWorkOfflineWithDeps(work, defaultDeps, options);
-  const promise = (
-    work.source === "ao3" ? enqueueAo3Download(run) : run()
-  ).finally(() => {
-    activeWorkDownloads.delete(work.id);
-  });
-
-  activeWorkDownloads.set(work.id, promise);
-  return promise;
-}
+export const downloadWorkOffline = createWorkDownloadCoordinator(
+  (work, options) => {
+    const run = () => downloadWorkOfflineWithDeps(work, defaultDeps, options);
+    return work.source === "ao3" ? enqueueAo3Download(run) : run();
+  },
+);

@@ -23,7 +23,19 @@ const KEYS = {
   pinnedFandoms: "wattpad2017_pinned_fandoms",
   recentSearches: "wattpad2017_recent_searches",
   wattpadProxyUrl: "wattpad2017_wattpad_proxy_url",
+  libraryViewMode: "wattpad2017_library_view_mode",
+  librarySort: "wattpad2017_library_sort",
 } as const;
+
+function parseLibraryViewMode(raw: string): LibraryViewMode | null {
+  return raw === "grid" || raw === "list" ? raw : null;
+}
+
+function parseLibrarySort(raw: string): LibrarySort | null {
+  return raw === "lastRead" || raw === "title" || raw === "author" || raw === "unread"
+    ? raw
+    : null;
+}
 
 const DEFAULT_PINNED_FANDOMS: string[] = [
   "Harry Potter - J. K. Rowling",
@@ -98,8 +110,16 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   hydrated: false,
 
   hydrate: async () => {
-    const [ao3Cookie, displayName, pinnedRaw, recentRaw, wattpadProxyUrl] =
-      await Promise.all([
+    try {
+      const [
+        ao3Cookie,
+        displayName,
+        pinnedRaw,
+        recentRaw,
+        wattpadProxyUrl,
+        viewModeRaw,
+        sortRaw,
+      ] = await Promise.all([
         readSecret(KEYS.ao3Cookie, secureAdapter),
         readPreferenceWithMigration(KEYS.displayName, dbAdapter, secureAdapter),
         readPreferenceWithMigration(
@@ -117,20 +137,38 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
           dbAdapter,
           secureAdapter,
         ),
+        readPreferenceWithMigration(
+          KEYS.libraryViewMode,
+          dbAdapter,
+          secureAdapter,
+        ),
+        readPreferenceWithMigration(
+          KEYS.librarySort,
+          dbAdapter,
+          secureAdapter,
+        ),
       ]);
 
-    const parsedFandoms = parseStringArray(pinnedRaw);
-    const parsedRecent = parseStringArray(recentRaw);
+      const parsedFandoms = parseStringArray(pinnedRaw);
+      const parsedRecent = parseStringArray(recentRaw);
+      const parsedViewMode = parseLibraryViewMode(viewModeRaw);
+      const parsedSort = parseLibrarySort(sortRaw);
 
-    set((state) => ({
-      ao3Cookie,
-      displayName: displayName || "Reader",
-      pinnedFandoms: parsedFandoms ?? DEFAULT_PINNED_FANDOMS,
-      recentSearches: parsedRecent ?? [],
-      wattpadProxyUrl,
-      configVersion: state.configVersion + 1,
-      hydrated: true,
-    }));
+      set((state) => ({
+        ao3Cookie,
+        displayName: displayName || "Reader",
+        pinnedFandoms: parsedFandoms ?? DEFAULT_PINNED_FANDOMS,
+        recentSearches: parsedRecent ?? [],
+        wattpadProxyUrl,
+        libraryViewMode: parsedViewMode ?? state.libraryViewMode,
+        librarySort: parsedSort ?? state.librarySort,
+        configVersion: state.configVersion + 1,
+      }));
+    } catch {
+      // Fall back to in-memory defaults if storage fails unexpectedly.
+    } finally {
+      set({ hydrated: true });
+    }
   },
 
   setAo3Cookie: async (cookie: string) => {
@@ -269,7 +307,23 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     }
   },
 
-  setLibraryViewMode: (libraryViewMode) => set({ libraryViewMode }),
-  setLibrarySort: (librarySort) => set({ librarySort }),
+  setLibraryViewMode: (libraryViewMode) => {
+    set({ libraryViewMode });
+    void writePreference(
+      KEYS.libraryViewMode,
+      libraryViewMode,
+      dbAdapter,
+      secureAdapter,
+    ).catch(() => undefined);
+  },
+  setLibrarySort: (librarySort) => {
+    set({ librarySort });
+    void writePreference(
+      KEYS.librarySort,
+      librarySort,
+      dbAdapter,
+      secureAdapter,
+    ).catch(() => undefined);
+  },
   setUnreadUpdatesCount: (unreadUpdatesCount) => set({ unreadUpdatesCount }),
 }));

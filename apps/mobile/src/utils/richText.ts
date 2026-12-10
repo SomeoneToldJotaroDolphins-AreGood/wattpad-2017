@@ -73,6 +73,7 @@ export function parseParagraphHtml(html: string): RichNode[] {
     const name = nameMatch?.[1]?.toLowerCase();
     if (!name) continue;
     const closing = token.startsWith("</");
+    const selfClosing = !closing && /\/>\s*$/.test(token);
 
     switch (name) {
       case "br":
@@ -92,18 +93,18 @@ export function parseParagraphHtml(html: string): RichNode[] {
       }
       case "strong":
       case "b":
-        bold = Math.max(0, bold + (closing ? -1 : 1));
+        if (!selfClosing) bold = Math.max(0, bold + (closing ? -1 : 1));
         break;
       case "em":
       case "i":
-        italic = Math.max(0, italic + (closing ? -1 : 1));
+        if (!selfClosing) italic = Math.max(0, italic + (closing ? -1 : 1));
         break;
       case "u":
-        underline = Math.max(0, underline + (closing ? -1 : 1));
+        if (!selfClosing) underline = Math.max(0, underline + (closing ? -1 : 1));
         break;
       case "blockquote":
         flush();
-        quoted = Math.max(0, quoted + (closing ? -1 : 1));
+        if (!selfClosing) quoted = Math.max(0, quoted + (closing ? -1 : 1));
         break;
       case "p":
         if (closing) flush();

@@ -279,7 +279,7 @@ export function buildStoryPdfHtml(input: PdfDocumentInput): string {
   const unitLabel = work.source === "ao3" ? "Chapter" : "Part";
   const sourceLabel = work.source === "ao3" ? "Archive of Our Own" : "Wattpad";
   const accentColor = work.source === "ao3" ? "#990000" : "#FF9912";
-  const palette = getAo3CoverPalette(work.tags.fandoms, work.title);
+  const palette = getAo3CoverPalette(work.tags.fandoms, work.id);
   const exportedDateStr = exportedAt.toISOString().slice(0, 10);
 
   const parts: string[] = [];
@@ -699,9 +699,11 @@ export function buildStoryPdfHtml(input: PdfDocumentInput): string {
     parts.push("</section>");
   });
 
+  const omittedReason =
+    options.scope === "downloaded" ? "not downloaded" : "locked or unavailable";
   const skippedNotice =
     skippedChapters > 0
-      ? ` · ${skippedChapters} locked or unavailable ${skippedChapters === 1 ? "chapter" : "chapters"} omitted`
+      ? ` · ${skippedChapters} ${omittedReason} ${skippedChapters === 1 ? "chapter" : "chapters"} omitted`
       : "";
   parts.push(
     `<footer class="colophon">Exported from Wattpad 2017 · Source: ${escapeHtmlText(sourceLabel)} (#${escapeHtmlText(work.sourceId)}) · ${escapeHtmlText(exportedDateStr)}${escapeHtmlText(skippedNotice)}</footer>`,

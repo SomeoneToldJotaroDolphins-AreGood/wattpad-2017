@@ -218,13 +218,20 @@ export default function UpdatesScreen() {
                 checking && styles.checkButtonDisabled,
               ]}
               accessibilityRole="button"
-              onPress={() => void runCheck()}
-              disabled={checking}
+              onPress={() => {
+                if (checking) {
+                  abortRef.current?.abort();
+                } else {
+                  void runCheck();
+                }
+              }}
             >
               <Text style={styles.checkButtonLabel}>
                 {checking && progress
-                  ? `CHECKING ${progress.checked}/${progress.total}…`
-                  : `CHECK FOR UPDATES (${ongoingCount})`}
+                  ? `STOP CHECKING (${progress.checked}/${progress.total})…`
+                  : checking
+                    ? "STOP CHECKING…"
+                    : `CHECK FOR UPDATES (${ongoingCount})`}
               </Text>
             </Pressable>
             {summary ? (
@@ -235,6 +242,7 @@ export default function UpdatesScreen() {
                     ? `${summary.newChapterCount} new chapter${summary.newChapterCount === 1 ? "" : "s"} in ${summary.worksWithUpdates} work${summary.worksWithUpdates === 1 ? "" : "s"}.`
                     : "No new chapters."}
                 {summary.failed > 0 ? ` ${summary.failed} failed.` : ""}
+                {summary.rateLimited ? " AO3 rate limit reached." : ""}
               </Text>
             ) : null}
             {checkError ? <Text style={styles.errorText}>{checkError}</Text> : null}

@@ -85,6 +85,25 @@ describe("detectNewChapters", () => {
       [],
     );
   });
+
+  it("avoids falsely reporting chapter 1 when an AO3 single-chapter work gains chapter 2", () => {
+    const singleTarget: UpdateCheckTarget = {
+      workId: "ao3:40",
+      source: "ao3",
+      sourceId: "40",
+      status: "ongoing",
+      knownChapterIds: ["single"],
+      knownChapterCount: 1,
+    };
+    const multiWork = makeWork("ao3:40", "ao3", 2);
+    multiWork.chapters = [
+      { id: "101", title: "Chapter 1", index: 0 },
+      { id: "102", title: "Chapter 2", index: 1 },
+    ];
+    assert.deepEqual(detectNewChapters(singleTarget, multiWork), [
+      { id: "102", title: "Chapter 2", index: 1 },
+    ]);
+  });
 });
 
 describe("runUpdateCheck", () => {

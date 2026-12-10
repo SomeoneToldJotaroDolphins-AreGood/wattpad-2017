@@ -80,9 +80,19 @@ export function ExportPdfModal({
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingShareRef = useRef<PendingSharePayload | null>(null);
 
-  const totalChapters = work ? work.chapters.length || work.stats.parts : 0;
+  const totalChapters = work
+    ? work.chapters.length > 0
+      ? work.chapters.filter((ch) => !ch.isLocked).length
+      : work.stats.parts
+    : 0;
   const showScopeToggle =
     downloadedCount > 0 && totalChapters > 0 && downloadedCount < totalChapters;
+
+  useEffect(() => {
+    if (!visible && abortRef.current) {
+      abortRef.current.abort();
+    }
+  }, [visible]);
 
   useEffect(() => {
     if (visible) {

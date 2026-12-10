@@ -625,14 +625,16 @@ export class WattpadAdapter {
     const htmlPages: string[] = [];
     let previousPageText = "";
 
+    const storytextHeaders = {
+      "User-Agent": WATTPAD_USER_AGENT,
+      Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
+    };
+
     for (let page = 0; page < MAX_STORYTEXT_PAGES; page++) {
       const textUrl = `https://www.wattpad.com/apiv2/?m=storytext&id=${encodeURIComponent(chapterId)}&page=${page}`;
-      const { response } = await this.fetchWattpad(
+      let { response, usedProxy, proxyBase } = await this.fetchWattpad(
         textUrl,
-        {
-          "User-Agent": WATTPAD_USER_AGENT,
-          Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
-        },
+        storytextHeaders,
         signal,
       );
 
@@ -668,7 +670,46 @@ export class WattpadAdapter {
         );
       }
 
-      const rawBody = (await response.text()).trim();
+      let rawBody = (await response.text()).trim();
+      if (!usedProxy && proxyBase && /^\s*(?:<!doctype\s+html|<html\b)/i.test(rawBody)) {
+        this.activateProxyFallback();
+        response = await this.fetchViaProxy(
+          proxyBase,
+          textUrl,
+          storytextHeaders,
+          signal,
+        );
+        if (response.status === 402 || response.status === 403) {
+          await safeCancelBody(response);
+          return {
+            id: chapterId,
+            workId: makeWorkId("wattpad", workId),
+            source: "wattpad",
+            title: stub?.title ?? `Part ${chapterIndex + 1}`,
+            index: chapterIndex,
+            paragraphs: [],
+            prevChapterId,
+            nextChapterId,
+            isLocked: true,
+          };
+        }
+        if (response.status === 404 && page > 0) {
+          await safeCancelBody(response);
+          break;
+        }
+        if (!response.ok) {
+          const retryAfter = parseRetryAfterHeaderSeconds(
+            response.headers.get("retry-after"),
+          );
+          await safeCancelBody(response);
+          throw new UpstreamError(
+            `Wattpad chapter text error (${response.status})`,
+            response.status,
+            retryAfter,
+          );
+        }
+        rawBody = (await response.text()).trim();
+      }
       if (!rawBody) break;
 
       let pageHtml = rawBody;
@@ -903,9 +944,23 @@ export class WattpadAdapter {
     ]);
 
     if (signal?.aborted) {
-      throw hotSettled.status === "rejected"
-        ? hotSettled.reason
-        : new Error("Request aborted");
+      if (
+        hotSettled.status === "rejected" &&
+        hotSettled.reason instanceof Error &&
+        hotSettled.reason.name === "AbortError"
+      ) {
+        throw hotSettled.reason;
+      }
+      if (
+        newSettled.status === "rejected" &&
+        newSettled.reason instanceof Error &&
+        newSettled.reason.name === "AbortError"
+      ) {
+        throw newSettled.reason;
+      }
+      const abortErr = new Error("Request aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
     }
 
     if (hotSettled.status === "rejected" && newSettled.status === "rejected") {

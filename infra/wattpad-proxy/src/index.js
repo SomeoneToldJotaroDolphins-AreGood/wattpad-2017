@@ -152,6 +152,10 @@ export async function handleWattpadProxyRequest(request, fetchFn = fetch) {
       : "no-store",
   );
 
+  if (request.method === "HEAD") {
+    await safeCancelBody(upstreamResponse);
+  }
+
   return new Response(
     request.method === "HEAD" ? null : upstreamResponse.body,
     {

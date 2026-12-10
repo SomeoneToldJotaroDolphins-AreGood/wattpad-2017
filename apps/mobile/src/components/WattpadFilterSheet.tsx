@@ -31,6 +31,10 @@ const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
   { value: "new", label: "Newest" },
 ];
 
+function coerceWattpadSort(value: SearchSort): SearchSort {
+  return SORT_OPTIONS.some((opt) => opt.value === value) ? value : "relevance";
+}
+
 const MATURE_OPTIONS: Array<{
   value: "all" | "exclude" | "only";
   label: string;
@@ -88,7 +92,9 @@ export function WattpadFilterSheet({
   const [language, setLanguage] = useState<string | undefined>(
     filters.language,
   );
-  const [selectedSort, setSelectedSort] = useState<SearchSort>(sort);
+  const [selectedSort, setSelectedSort] = useState<SearchSort>(() =>
+    coerceWattpadSort(sort),
+  );
 
   useEffect(() => {
     if (!visible) return;
@@ -96,7 +102,7 @@ export function WattpadFilterSheet({
     setFreeOnly(Boolean(filters.freeOnly));
     setMature(filters.mature ?? "all");
     setLanguage(filters.language);
-    setSelectedSort(sort);
+    setSelectedSort(coerceWattpadSort(sort));
   }, [visible, filters, sort]);
 
   const handleReset = () => {

@@ -61,8 +61,8 @@ import {
   getDownloadedChapterIds,
   getReadingProgress,
   getWorkById,
+  markWorkUpdateEventsSeen,
   saveChapter,
-  setWorkUnreadFlag,
   upsertReadingProgress,
   type BookmarkRecord,
 } from "../../src/db/schema";
@@ -284,6 +284,7 @@ export default function ReaderScreen() {
     heights: number[];
   }>(EMPTY_PAGING_MEASUREMENT);
   const [scrollJumpTick, setScrollJumpTick] = useState(0);
+  const [reloadTick, setReloadTick] = useState(0);
   const [pageIndex, setPageIndex] = useState(0);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
@@ -291,6 +292,8 @@ export default function ReaderScreen() {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const scrollOffsetRef = useRef(0);
   const maxScrollRef = useRef(0);
+  const scrollViewHeightRef = useRef(0);
+  const scrollContentHeightRef = useRef(0);
   const pendingRestoreRef = useRef<{ scrollOffset: number; pageIndex: number } | null>(null);
   const pendingJumpParagraphRef = useRef<number | null>(null);
   const restoredRef = useRef(false);
@@ -349,7 +352,7 @@ export default function ReaderScreen() {
     // before the async DB write runs.
     const currentChapter = chapterRef.current;
     const currentWork = workRef.current;
-    if (!currentChapter) return;
+    if (!currentChapter || currentChapter.isLocked || !restoredRef.current) return;
     const totalParts = currentWork?.chapters.length || currentWork?.stats.parts || 1;
     const heights = paragraphHeightsRef.current;
     const gap = paragraphGapRef.current;
@@ -401,6 +404,8 @@ export default function ReaderScreen() {
       setError(null);
       setChapter(null);
       setWork(null);
+      setVoted(false);
+      votedRef.current = false;
       setAutoScrolling(false);
       setSearchOpen(false);
       setSearchQuery("");
@@ -411,6 +416,8 @@ export default function ReaderScreen() {
       pendingSyncToPagingRef.current = false;
       scrollOffsetRef.current = 0;
       maxScrollRef.current = 0;
+      scrollViewHeightRef.current = 0;
+      scrollContentHeightRef.current = 0;
       scrollAnchorRef.current = 0;
       paragraphYsRef.current = [];
       measureBufferRef.current = null;
@@ -483,9 +490,8 @@ export default function ReaderScreen() {
 
       if (cancelled || !loaded) return;
       setChapter(loaded);
-      const zeroHeights = new Array(loaded.paragraphs.length).fill(0);
-      scrollParagraphHeightsRef.current = zeroHeights;
-      paragraphHeightsRef.current = zeroHeights;
+      scrollParagraphHeightsRef.current = new Array(loaded.paragraphs.length).fill(0);
+      paragraphHeightsRef.current = new Array(loaded.paragraphs.length).fill(0);
       paragraphYsRef.current = new Array(loaded.paragraphs.length).fill(0);
 
       try {
@@ -499,9 +505,10 @@ export default function ReaderScreen() {
         if (!cancelled && record) {
           setWork(record.work);
           const progress = await getReadingProgress(loaded.workId);
-          if (!cancelled && progress && progress.chapterId === loaded.id) {
+          if (!cancelled && progress) {
             setVoted(progress.voted);
-            if (parsedParagraphParam === null) {
+            votedRef.current = progress.voted;
+            if (progress.chapterId === loaded.id && parsedParagraphParam === null) {
               pendingRestoreRef.current = {
                 scrollOffset: progress.scrollOffset,
                 pageIndex: progress.pageIndex,
@@ -523,7 +530,7 @@ export default function ReaderScreen() {
       controller.abort();
       commentsAbortRef.current?.abort();
     };
-  }, [chapterId, workIdParam, parsedParagraphParam]);
+  }, [chapterId, workIdParam, parsedParagraphParam, reloadTick]);
 
   // Persist position every 3s and on unmount.
   useEffect(() => {
@@ -876,17 +883,11 @@ export default function ReaderScreen() {
       pendingSyncToPagingRef.current = true;
     } else if (from === "paging" && readingMode === "scroll") {
       pendingSyncToPagingRef.current = false;
-      const lastPages = pagesRef.current;
-      const page = lastPages[clampPageIndex(pageIndexRef.current, lastPages.length)];
-      if (page) {
-        const offset = computeParagraphScrollY(page.startIndex);
-        scrollOffsetRef.current = offset;
-        requestAnimationFrame(() => {
-          scrollRef.current?.scrollTo({ y: offset, animated: false });
-        });
-      }
+      pendingJumpParagraphRef.current = currentPagingAnchorRef.current;
+      restoredRef.current = false;
+      setScrollJumpTick((t) => t + 1);
     }
-  }, [readingMode, chapter, computeParagraphScrollY]);
+  }, [readingMode, chapter]);
 
   useEffect(() => {
     if (
@@ -914,6 +915,10 @@ export default function ReaderScreen() {
 
     const tick = (ts: number) => {
       if (!active) return;
+      if (scrollViewHeightRef.current > 0 && maxScrollRef.current <= 0) {
+        setAutoScrolling(false);
+        return;
+      }
       if (lastTs !== null) {
         const dtSec = Math.min(0.1, (ts - lastTs) / 1000);
         const deltaY = dtSec * AUTO_SCROLL_BASE_PX_PER_SEC * autoScrollSpeed;
@@ -966,9 +971,8 @@ export default function ReaderScreen() {
         }
         scrollAnchorRef.current = anchor;
       }
-      if (chromeVisible && !searchOpen) setChromeVisible(false);
     },
-    [chromeVisible, searchOpen],
+    [],
   );
 
   const toggleChrome = useCallback(() => {
@@ -1054,7 +1058,7 @@ export default function ReaderScreen() {
   const handleBack = useCallback(() => {
     setAutoScrolling(false);
     void persistProgress();
-    if (work) void setWorkUnreadFlag(work.id, false).catch(() => undefined);
+    if (work) void markWorkUpdateEventsSeen(work.id).catch(() => undefined);
     router.back();
   }, [persistProgress, router, work]);
 
@@ -1389,9 +1393,24 @@ export default function ReaderScreen() {
           <Text style={[styles.errorText, { color: palette.secondary }]}>
             {error ?? "Chapter unavailable."}
           </Text>
-          <Pressable style={styles.errorBackButton} onPress={handleBack}>
-            <Text style={styles.errorBackLabel}>GO BACK</Text>
-          </Pressable>
+          <View style={styles.errorActions}>
+            <Pressable
+              style={styles.errorBackButton}
+              onPress={() => setReloadTick((t) => t + 1)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.errorBackLabel}>RETRY</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.errorSecondaryButton, { borderColor: palette.border }]}
+              onPress={handleBack}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.errorSecondaryLabel, { color: palette.secondary }]}>
+                GO BACK
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : chapter.isLocked ? (
         <View style={styles.centerBox}>
@@ -1452,9 +1471,24 @@ export default function ReaderScreen() {
               paddingBottom: Math.max(insets.bottom, 24) + 48,
               flexGrow: 1,
             }}
+            onLayout={(event) => {
+              scrollViewHeightRef.current = event.nativeEvent.layout.height;
+              maxScrollRef.current = Math.max(
+                0,
+                scrollContentHeightRef.current - scrollViewHeightRef.current,
+              );
+            }}
+            onContentSizeChange={(_w, h) => {
+              scrollContentHeightRef.current = h;
+              maxScrollRef.current = Math.max(
+                0,
+                scrollContentHeightRef.current - scrollViewHeightRef.current,
+              );
+            }}
             onScroll={handleScroll}
             onScrollBeginDrag={() => {
               if (autoScrolling) setAutoScrolling(false);
+              if (chromeVisible && !searchOpen) setChromeVisible(false);
             }}
             scrollEventThrottle={64}
             showsVerticalScrollIndicator={false}
@@ -2003,6 +2037,22 @@ const styles = StyleSheet.create({
   },
   errorBackLabel: {
     color: TOKENS.colors.textOnOrange,
+    fontSize: 13,
+    fontWeight: "600",
+    letterSpacing: 0.6,
+  },
+  errorActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  errorSecondaryButton: {
+    borderWidth: 1,
+    borderRadius: TOKENS.radius.button,
+    paddingHorizontal: 22,
+    paddingVertical: 11,
+  },
+  errorSecondaryLabel: {
     fontSize: 13,
     fontWeight: "600",
     letterSpacing: 0.6,

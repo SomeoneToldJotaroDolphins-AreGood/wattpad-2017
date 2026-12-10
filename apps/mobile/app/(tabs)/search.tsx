@@ -180,6 +180,7 @@ export default function SearchScreen() {
     source?: string;
     sort?: string;
     browse?: string;
+    completed?: string;
   }>();
 
   const recentSearches = useConfigStore((s) => s.recentSearches);
@@ -345,26 +346,33 @@ export default function SearchScreen() {
       typeof params.sort === "string" ? parseSearchSort(params.sort) : undefined;
     const browseParam =
       typeof params.browse === "string" ? params.browse === "1" : false;
+    const completedParam =
+      typeof params.completed === "string" ? params.completed === "1" : false;
 
-    const key = `${qParam}|${tagParam}|${fandomParam}|${sourceParam ?? ""}|${sortParam ?? ""}|${browseParam ? "1" : ""}`;
-    if (key === "|||||" || key === lastParamsKeyRef.current) return;
+    const key = `${qParam}|${tagParam}|${fandomParam}|${sourceParam ?? ""}|${sortParam ?? ""}|${browseParam ? "1" : ""}|${completedParam ? "1" : ""}`;
+    if (key === "||||||" || key === lastParamsKeyRef.current) return;
     lastParamsKeyRef.current = key;
 
     const nextSource = fandomParam ? "ao3" : parseSourceFilter(sourceParam);
-    const nextAo3: Ao3Filters = fandomParam ? { fandom: fandomParam } : {};
+    const nextAo3: Ao3Filters = {
+      ...(fandomParam ? { fandom: fandomParam } : {}),
+      ...(completedParam && nextSource !== "wattpad" ? { completedOnly: true } : {}),
+    };
+    const nextWattpad: WattpadFilters =
+      completedParam && nextSource !== "ao3" ? { completedOnly: true } : {};
     const defaultSort: SearchSort =
       nextSource === "ao3" ? "votes" : "relevance";
     const nextSort: SearchSort = sortParam
       ? coerceSortForSource(sortParam, nextSource)
       : defaultSort;
-    const shouldBrowse = browseParam || Boolean(sortParam);
+    const shouldBrowse = browseParam || Boolean(sortParam) || completedParam;
 
     setInputText(qParam);
     setSubmittedQuery(qParam);
     setActiveTag(tagParam);
     setSource(nextSource);
     setAo3Filters(nextAo3);
-    setWattpadFilters({});
+    setWattpadFilters(nextWattpad);
     setSort(nextSort);
     setBrowseMode(shouldBrowse);
 
@@ -375,7 +383,7 @@ export default function SearchScreen() {
         source: nextSource,
         sort: nextSort,
         ao3: nextAo3,
-        wattpad: {},
+        wattpad: nextWattpad,
         targetPage: 1,
         append: false,
         allowEmptyBrowse: shouldBrowse,
@@ -392,6 +400,15 @@ export default function SearchScreen() {
       setLoadMoreError(null);
       setHasSearched(false);
     }
+    router.setParams({
+      q: "",
+      tag: "",
+      fandom: "",
+      source: "",
+      sort: "",
+      browse: "",
+      completed: "",
+    });
   }, [
     params.q,
     params.tag,
@@ -399,6 +416,8 @@ export default function SearchScreen() {
     params.source,
     params.sort,
     params.browse,
+    params.completed,
+    router,
     runSearch,
   ]);
 
@@ -466,6 +485,7 @@ export default function SearchScreen() {
   };
 
   const handleSourceChange = (nextSource: SourceFilter) => {
+    lastParamsKeyRef.current = "";
     const nextSort = coerceSortForSource(sort, nextSource);
     setSource(nextSource);
     setSort(nextSort);
@@ -485,6 +505,7 @@ export default function SearchScreen() {
   };
 
   const handleSortChange = (nextSort: SearchSort) => {
+    lastParamsKeyRef.current = "";
     setSort(nextSort);
     if (hasSearched) {
       void runSearch({

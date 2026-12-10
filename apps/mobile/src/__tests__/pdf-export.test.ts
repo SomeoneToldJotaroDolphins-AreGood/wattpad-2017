@@ -243,6 +243,15 @@ describe("renderParagraphHtmlForPdf & buildStoryPdfHtml", () => {
     assert.ok(withoutCover.includes('class="cover-card"'));
     assert.ok(withoutCover.includes("2 locked or unavailable chapters omitted"));
 
+    const downloadedOnly = buildStoryPdfHtml({
+      work,
+      chapters,
+      options: { ...DEFAULT_PDF_EXPORT_OPTIONS, scope: "downloaded" },
+      coverDataUri: null,
+      skippedChapters: 2,
+    });
+    assert.ok(downloadedOnly.includes("2 not downloaded chapters omitted"));
+
     const minimalOpts: PdfExportOptions = {
       scope: "downloaded",
       pageSize: "book",

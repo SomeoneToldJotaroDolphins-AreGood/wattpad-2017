@@ -834,6 +834,65 @@ describe("WattpadAdapter", () => {
     assert.equal(adapter.isProxyFallbackActive(), true);
     assert.equal(requestedUrls.length, 2);
   });
+
+  it("falls back to proxy in getChapter when direct storytext returns an HTML block page", async () => {
+    const requestedUrls: string[] = [];
+    const adapter = new WattpadAdapter({
+      fetchFn: async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith("https://wp-proxy.example.workers.dev/proxy?url=")) {
+          if (url.includes(encodeURIComponent("/api/v3/stories/123"))) {
+            return new Response(
+              JSON.stringify({
+                id: "123",
+                title: "Blocked Story",
+                user: { name: "author" },
+                parts: [{ id: "p1", title: "Part One" }],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("page%3D0")) {
+            return new Response('<p data-p-id="p1-1">Unblocked chapter text.</p>', {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            });
+          }
+          return new Response("", { status: 200 });
+        }
+        if (url.includes("/api/v3/stories/123")) {
+          return new Response(
+            JSON.stringify({
+              id: "123",
+              title: "Blocked Story",
+              user: { name: "author" },
+              parts: [{ id: "p1", title: "Part One" }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("<!DOCTYPE html><html><body>Blocked by ISP</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      },
+      getProxyBaseUrl: () => "https://wp-proxy.example.workers.dev",
+      directTimeoutMs: 0,
+    });
+
+    const chapter = await adapter.getChapter("123", "p1");
+    assert.equal(adapter.isProxyFallbackActive(), true);
+    assert.deepEqual(
+      chapter.paragraphs.map((p) => p.html),
+      ["Unblocked chapter text."],
+    );
+    assert.ok(
+      requestedUrls.some((u) =>
+        u.startsWith("https://wp-proxy.example.workers.dev/proxy?url="),
+      ),
+    );
+  });
 });
 
 describe("Ao3Adapter (cheerio/slim)", () => {
@@ -1337,5 +1396,50 @@ describe("Ao3Adapter (cheerio/slim)", () => {
       { id: "1001", title: "Chapter 1: Dawn", index: 0 },
       { id: "1002", title: "Chapter 2: Dusk", index: 1 },
     ]);
+  });
+
+  it("extracts the requested chapter from an AO3 entire-work DOM without select#selected_id", async () => {
+    const fullWorkHtml = `
+      <div id="workskin">
+        <div class="preface group">
+          <h2 class="title heading">Full Work</h2>
+          <h3 class="byline heading"><a rel="author" href="/users/writer">writer</a></h3>
+          <div class="notes module"><blockquote class="userstuff"><p>Work start note.</p></blockquote></div>
+        </div>
+        <dl class="work meta group"><dd class="language">English</dd></dl>
+        <dl class="stats"><dd class="chapters">2/2</dd><dd class="words">1,000</dd></dl>
+        <div id="chapters">
+          <div class="chapter" id="chapter-1">
+            <h3 class="title"><a href="/works/900/chapters/1001">Chapter 1</a>: Dawn</h3>
+            <div class="notes module"><blockquote class="userstuff"><p>Ch1 note.</p></blockquote></div>
+            <div class="userstuff"><p>First chapter prose.</p></div>
+            <div class="end notes module"><blockquote class="userstuff"><p>Ch1 end.</p></blockquote></div>
+          </div>
+          <div class="chapter" id="chapter-2">
+            <h3 class="title"><a href="/works/900/chapters/1002">Chapter 2</a>: Dusk</h3>
+            <div class="notes module"><blockquote class="userstuff"><p>Ch2 note.</p></blockquote></div>
+            <div class="userstuff"><p>Second chapter prose.</p></div>
+            <div class="end notes module"><blockquote class="userstuff"><p>Ch2 end.</p></blockquote></div>
+          </div>
+        </div>
+      </div>
+    `;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async () => new Response(fullWorkHtml, { status: 200 }),
+      sleepFn: async () => undefined,
+    });
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const ch2 = await adapter.getChapter("900", "1002");
+    assert.equal(ch2.title, "Chapter 2: Dusk");
+    assert.equal(ch2.index, 1);
+    assert.equal(ch2.prevChapterId, "1001");
+    assert.equal(ch2.nextChapterId, undefined);
+    assert.equal(ch2.startNotes, "<p>Ch2 note.</p>");
+    assert.equal(ch2.endNotes, "<p>Ch2 end.</p>");
+    assert.deepEqual(
+      ch2.paragraphs.map((p) => p.html),
+      ["Second chapter prose."],
+    );
   });
 });

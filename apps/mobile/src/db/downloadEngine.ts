@@ -320,3 +320,121 @@ export async function downloadWorkOfflineWithDeps(
     rateLimited: rateLimited || undefined,
   };
 }
+
+/**
+ * Deduplicates concurrent downloads per WorkId while fanning out progress to all
+ * attached callers and only aborting the underlying work when every caller aborts.
+ */
+export function createWorkDownloadCoordinator(
+  runDownload: (
+    work: UnifiedWork,
+    options: DownloadWorkOptions,
+  ) => Promise<DownloadWorkResult>,
+) {
+  interface ActiveJob {
+    masterController: AbortController;
+    latestProgress: DownloadWorkProgress | null;
+    waiters: Set<{
+      onProgress?: (progress: DownloadWorkProgress) => void;
+    }>;
+    sharedPromise: Promise<DownloadWorkResult>;
+  }
+
+  const activeJobs = new Map<WorkId, ActiveJob>();
+
+  return function downloadWork(
+    work: UnifiedWork,
+    options: DownloadWorkOptions = {},
+  ): Promise<DownloadWorkResult> {
+    const { signal, onProgress, ...restOptions } = options;
+    if (signal?.aborted) {
+      return Promise.resolve({
+        workId: work.id,
+        downloaded: 0,
+        skipped: 0,
+        failed: 0,
+        localCoverUri: null,
+        aborted: true,
+      });
+    }
+
+    let job = activeJobs.get(work.id);
+    if (!job) {
+      const masterController = new AbortController();
+      const waiters = new Set<{
+        onProgress?: (progress: DownloadWorkProgress) => void;
+      }>();
+
+      const createdJob: ActiveJob = {
+        masterController,
+        latestProgress: null,
+        waiters,
+        sharedPromise: Promise.resolve({} as DownloadWorkResult),
+      };
+
+      createdJob.sharedPromise = runDownload(work, {
+        ...restOptions,
+        signal: masterController.signal,
+        onProgress: (prog) => {
+          createdJob.latestProgress = prog;
+          for (const waiter of waiters) {
+            waiter.onProgress?.(prog);
+          }
+        },
+      }).finally(() => {
+        activeJobs.delete(work.id);
+      });
+
+      activeJobs.set(work.id, createdJob);
+      job = createdJob;
+    }
+
+    const activeJob = job;
+    const waiter = { onProgress };
+    activeJob.waiters.add(waiter);
+    if (activeJob.latestProgress) {
+      onProgress?.(activeJob.latestProgress);
+    }
+
+    return new Promise<DownloadWorkResult>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onAbort);
+        activeJob.waiters.delete(waiter);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (activeJob.waiters.size === 0) {
+          activeJob.masterController.abort();
+        }
+        resolve({
+          workId: work.id,
+          downloaded: 0,
+          skipped: 0,
+          failed: 0,
+          localCoverUri: null,
+          aborted: true,
+        });
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      activeJob.sharedPromise.then(
+        (res) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(res);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        },
+      );
+    });
+  };
+}

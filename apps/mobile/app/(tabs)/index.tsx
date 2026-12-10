@@ -217,11 +217,12 @@ export default function HomeScreen() {
       .map((record) => {
         const total = record.work.stats.parts || record.work.chapters.length;
         const partNum = record.progress ? record.progress.chapterIndex + 1 : 0;
+        const unit = record.work.source === "ao3" ? "Chapter" : "Part";
         const subtitle =
           partNum > 0
             ? total > 0
-              ? `Part ${partNum} of ${total}`
-              : `Part ${partNum}`
+              ? `${unit} ${partNum} of ${total}`
+              : `${unit} ${partNum}`
             : `by ${record.work.author.name}`;
         return {
           work: record.work,
@@ -385,6 +386,15 @@ export default function HomeScreen() {
     setNewFandomText("");
   };
 
+  const clampedWpFeaturedIndex = Math.max(
+    0,
+    Math.min(Math.max(0, wattpadFeatured.length - 1), wpFeaturedIndex),
+  );
+  const clampedAo3SpotlightIndex = Math.max(
+    0,
+    Math.min(Math.max(0, ao3Featured.length - 1), ao3SpotlightIndex),
+  );
+
   const showWattpadZone =
     sourceFilter !== "ao3" &&
     (wattpadFeatured.length > 0 || wattpadShelves.length > 0);
@@ -505,7 +515,7 @@ export default function HomeScreen() {
                       key={item.id}
                       style={[
                         styles.dot,
-                        idx === wpFeaturedIndex && styles.dotActiveWp,
+                        idx === clampedWpFeaturedIndex && styles.dotActiveWp,
                       ]}
                     />
                   ))}
@@ -535,6 +545,7 @@ export default function HomeScreen() {
                         ? "hot"
                         : "reads",
                     browse: "1",
+                    ...(shelf.id === "wp-completed" ? { completed: "1" } : {}),
                   },
                 })
               }
@@ -609,7 +620,7 @@ export default function HomeScreen() {
                       key={item.id}
                       style={[
                         styles.dot,
-                        idx === ao3SpotlightIndex && styles.dotActiveAo3,
+                        idx === clampedAo3SpotlightIndex && styles.dotActiveAo3,
                       ]}
                     />
                   ))}
@@ -635,6 +646,7 @@ export default function HomeScreen() {
                     source: "ao3",
                     sort: "votes",
                     browse: "1",
+                    ...(shelf.id === "ao3-completed" ? { completed: "1" } : {}),
                   },
                 })
               }
@@ -1108,7 +1120,7 @@ function Ao3SpotlightSlide({
   width: number;
   onPress: () => void;
 }) {
-  const palette = getAo3CoverPalette(work.tags.fandoms, work.title);
+  const palette = getAo3CoverPalette(work.tags.fandoms, work.id);
   const hook = stripHtmlToText(work.summary);
   const primaryFandom = work.tags.fandoms?.[0] ?? "Archive of Our Own";
   const primaryRel = work.tags.relationships?.[0];

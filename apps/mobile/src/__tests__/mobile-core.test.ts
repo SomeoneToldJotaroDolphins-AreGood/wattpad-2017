@@ -8,7 +8,9 @@ import {
 } from "../api/directClient";
 import {
   createSerialQueue,
+  createWorkDownloadCoordinator,
   downloadWorkOfflineWithDeps,
+  type DownloadWorkProgress,
 } from "../db/downloadEngine";
 import { getReaderPalette, TOKENS } from "../theme/tokens";
 import {
@@ -491,6 +493,79 @@ describe("downloadWorkOfflineWithDeps", () => {
     assert.equal(savedCount, 0);
     assert.equal(result.downloaded, 0);
     assert.equal(result.failed, 1);
+  });
+
+  it("fans out progress to concurrent callers and only aborts master when all callers abort", async () => {
+    let masterAborted = false;
+    let releaseDownload!: () => void;
+    const downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+    let emitProgress!: (prog: DownloadWorkProgress) => void;
+
+    const coordinator = createWorkDownloadCoordinator(async (work, options) => {
+      options.signal?.addEventListener("abort", () => {
+        masterAborted = true;
+      });
+      emitProgress = (prog) => options.onProgress?.(prog);
+      options.onProgress?.({
+        workId: work.id,
+        completed: 1,
+        total: 3,
+        skipped: 0,
+        failed: 0,
+        currentChapterTitle: "Ch 1",
+      });
+      await downloadGate;
+      return {
+        workId: work.id,
+        downloaded: 3,
+        skipped: 0,
+        failed: 0,
+        localCoverUri: null,
+        aborted: Boolean(options.signal?.aborted),
+      };
+    });
+
+    const controllerA = new AbortController();
+    const controllerB = new AbortController();
+    const progressA: number[] = [];
+    const progressB: number[] = [];
+
+    const promiseA = coordinator(sampleAo3Work, {
+      signal: controllerA.signal,
+      onProgress: (p) => progressA.push(p.completed),
+    });
+    const promiseB = coordinator(sampleAo3Work, {
+      signal: controllerB.signal,
+      onProgress: (p) => progressB.push(p.completed),
+    });
+
+    // Late-attaching caller B gets replayed latest progress (1) and receives subsequent updates (2).
+    emitProgress({
+      workId: sampleAo3Work.id,
+      completed: 2,
+      total: 3,
+      skipped: 0,
+      failed: 0,
+      currentChapterTitle: "Ch 2",
+    });
+
+    assert.deepEqual(progressA, [1, 2]);
+    assert.deepEqual(progressB, [1, 2]);
+
+    // Aborting caller B detaches only B without aborting the master download.
+    controllerB.abort();
+    const resB = await promiseB;
+    assert.equal(resB.aborted, true);
+    assert.equal(masterAborted, false);
+
+    // Aborting the final caller A aborts the master download.
+    controllerA.abort();
+    assert.equal(masterAborted, true);
+    releaseDownload();
+    const resA = await promiseA;
+    assert.equal(resA.aborted, true);
   });
 });
 

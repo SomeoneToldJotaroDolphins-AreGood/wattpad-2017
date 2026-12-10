@@ -78,7 +78,12 @@ export function ReaderCommentsSheet({
             <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
               {title}
             </Text>
-            <Pressable onPress={onClose} hitSlop={10}>
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Close comments"
+            >
               <X size={20} color={palette.textPrimary} />
             </Pressable>
           </View>

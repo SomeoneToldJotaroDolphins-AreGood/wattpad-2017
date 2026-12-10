@@ -139,17 +139,21 @@ export const useReaderStore = create<ReaderSettingsState>((set, get) => {
     setTheme: (theme) => update({ theme }),
     setOledNight: (oledNight) => update({ oledNight }),
     setFontFamily: (fontFamily) => update({ fontFamily }),
-    stepFontSize: (delta) =>
+    stepFontSize: (delta) => {
+      if (!Number.isFinite(delta)) return;
       update({
         fontSize: Math.max(
           MIN_FONT_SIZE,
           Math.min(MAX_FONT_SIZE, get().fontSize + delta),
         ),
-      }),
-    setFontSize: (size) =>
+      });
+    },
+    setFontSize: (size) => {
+      if (!Number.isFinite(size)) return;
       update({
         fontSize: Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, size)),
-      }),
+      });
+    },
     setLineSpacing: (lineSpacing) => update({ lineSpacing }),
     setTextAlign: (textAlign) => update({ textAlign }),
     setMargins: (margins) => update({ margins }),
@@ -157,17 +161,20 @@ export const useReaderStore = create<ReaderSettingsState>((set, get) => {
     setParagraphIndent: (paragraphIndent) => update({ paragraphIndent }),
     setUseSystemBrightness: (useSystemBrightness) =>
       update({ useSystemBrightness }),
-    setBrightness: (brightness) =>
+    setBrightness: (brightness) => {
+      if (!Number.isFinite(brightness)) return;
       update({
         useSystemBrightness: false,
         brightness: Math.max(0.1, Math.min(1, brightness)),
-      }),
+      });
+    },
     setReadingMode: (readingMode) => update({ readingMode }),
     setPagingEdgeTaps: (pagingEdgeTaps) => update({ pagingEdgeTaps }),
     setShowInlineComments: (showInlineComments) =>
       update({ showInlineComments }),
     setAutoExpandNotes: (autoExpandNotes) => update({ autoExpandNotes }),
     setAutoScrollSpeed: (speed) => {
+      if (!Number.isFinite(speed)) return;
       const clamped = Math.max(
         MIN_AUTO_SCROLL_SPEED,
         Math.min(MAX_AUTO_SCROLL_SPEED, speed),

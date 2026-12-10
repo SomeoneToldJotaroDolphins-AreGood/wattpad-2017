@@ -179,7 +179,8 @@ export default function LibraryScreen() {
       setActiveTab("lists");
       setSelectedListId(listIdParam);
     }
-  }, [params.tab, params.listId]);
+    router.setParams({ tab: "", listId: "" });
+  }, [params.tab, params.listId, router]);
 
   useEffect(() => {
     return () => {
@@ -312,6 +313,9 @@ export default function LibraryScreen() {
             text: "Remove",
             style: "destructive",
             onPress: () => {
+              if (downloadProgress?.workId === record.work.id) {
+                downloadAbortRef.current?.abort();
+              }
               void removeWorkFromLibrary(record.work.id)
                 .then(() => {
                   deleteLocalCoverFile(record.localCoverUri);
@@ -510,6 +514,7 @@ export default function LibraryScreen() {
     const isDownloaded = item.downloadedChapters > 0;
     const totalParts = item.work.stats.parts || item.work.chapters.length;
     const currentPart = item.progress ? item.progress.chapterIndex + 1 : 0;
+    const unit = item.work.source === "ao3" ? "Chapter" : "Part";
 
     return (
       <Pressable
@@ -539,9 +544,9 @@ export default function LibraryScreen() {
             <Text style={styles.listProgressText}>
               {currentPart > 0
                 ? totalParts > 0
-                  ? `Part ${currentPart} of ${totalParts}`
-                  : `Part ${currentPart}`
-                : `${totalParts} ${item.work.source === "ao3" ? "Chapters" : "Parts"}`}
+                  ? `${unit} ${currentPart} of ${totalParts}`
+                  : `${unit} ${currentPart}`
+                : `${totalParts} ${unit}${totalParts === 1 ? "" : "s"}`}
             </Text>
             {isDownloaded ? (
               <View style={styles.listOfflinePill}>
@@ -627,6 +632,7 @@ export default function LibraryScreen() {
         tabs={SUB_TABS}
         activeKey={activeTab}
         onChange={(next) => {
+          lastNavKeyRef.current = "";
           setActiveTab(next);
           if (next !== "lists") setSelectedListId(null);
         }}
@@ -722,7 +728,10 @@ export default function LibraryScreen() {
           <View style={styles.listsContainer}>
             <View style={styles.listDetailBar}>
               <Pressable
-                onPress={() => setSelectedListId(null)}
+                onPress={() => {
+                  lastNavKeyRef.current = "";
+                  setSelectedListId(null);
+                }}
                 hitSlop={8}
                 style={styles.listBackBtn}
               >

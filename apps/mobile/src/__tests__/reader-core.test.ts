@@ -96,6 +96,18 @@ describe("Reader rich-text parser (sanitized HTML only)", () => {
       assert.equal(richNodesToText([nodes[1]]), "Second");
     }
   });
+
+  it("ignores self-closing formatting tags without leaking styles", () => {
+    const nodes = parseParagraphHtml("<strong /><em /><u /><blockquote />plain");
+    assert.equal(nodes.length, 1);
+    const node = nodes[0];
+    assert.equal(node?.kind, "text");
+    if (node?.kind !== "text") return;
+    assert.equal(node.quoted, false);
+    assert.deepEqual(node.inlines, [
+      { text: "plain", bold: false, italic: false, underline: false },
+    ]);
+  });
 });
 
 describe("Reader paging math", () => {

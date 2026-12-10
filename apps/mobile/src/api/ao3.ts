@@ -537,7 +537,7 @@ export class Ao3Adapter {
 
     assertAo3WorkDom($);
 
-    // Determine chapter index and prev/next navigation from dropdown or nav links.
+    // Determine chapter index and prev/next navigation from dropdown, entire-work DOM, or nav links.
     const optionIds: string[] = [];
     let selectedIndex = 0;
     $("select#selected_id option").each((_, el) => {
@@ -550,6 +550,34 @@ export class Ao3Adapter {
         }
       }
     });
+
+    const chapterEls = $("#chapters .chapter").toArray();
+    const domChapters = chapterEls.map((el, idx) => {
+      const node = $(el);
+      const href = node.find('.title a[href*="/chapters/"]').first().attr("href");
+      const id = extractChapterIdFromHref(href);
+      return { node, id, idx };
+    });
+
+    if (optionIds.length === 0 && !isSingle && domChapters.length > 1) {
+      const seenDomIds = new Set<string>();
+      for (const entry of domChapters) {
+        if (!entry.id || seenDomIds.has(entry.id)) continue;
+        seenDomIds.add(entry.id);
+        const optIdx = optionIds.length;
+        optionIds.push(entry.id);
+        if (entry.id === chapterId) {
+          selectedIndex = optIdx;
+        }
+      }
+    }
+
+    const matchedDomChapter = !isSingle
+      ? domChapters.find((entry) => entry.id === chapterId)
+      : undefined;
+    const targetChapterEl =
+      matchedDomChapter?.node ??
+      (chapterEls.length > 0 ? $(chapterEls[0]) : null);
 
     const prevFromNav = extractChapterIdFromHref(
       $("li.chapter.previous a").first().attr("href"),
@@ -566,8 +594,11 @@ export class Ao3Adapter {
         ? optionIds[selectedIndex + 1]
         : undefined);
 
-    const chapterHeading = $("#chapters .chapter .title")
-      .first()
+    const chapterHeading = (
+      targetChapterEl
+        ? targetChapterEl.find(".title").first()
+        : $("#chapters .chapter .title").first()
+    )
       .text()
       .replace(/\s+/g, " ")
       .trim();
@@ -586,8 +617,10 @@ export class Ao3Adapter {
         .html();
       if (workStartNotes) startNoteFragments.push(workStartNotes);
     }
-    const chapterStartNotes = $(
-      "#chapters .chapter .notes.module:not(.end) .userstuff",
+    const chapterStartNotes = (
+      targetChapterEl
+        ? targetChapterEl.find(".notes.module:not(.end) .userstuff")
+        : $("#chapters .chapter .notes.module:not(.end) .userstuff")
     )
       .first()
       .html();
@@ -600,8 +633,10 @@ export class Ao3Adapter {
 
     // Extract end notes separately from chapter prose.
     const endNoteFragments: string[] = [];
-    const chapterEndNotes = $(
-      "#chapters .chapter .end.notes.module .userstuff",
+    const chapterEndNotes = (
+      targetChapterEl
+        ? targetChapterEl.find(".end.notes.module .userstuff")
+        : $("#chapters .chapter .end.notes.module .userstuff")
     )
       .first()
       .html();
@@ -624,18 +659,31 @@ export class Ao3Adapter {
 
     // Extract only the chapter prose container (never notes or summaries).
     let proseHtml = "";
-    const chapterBodyCandidates = $(
-      "#chapters .chapter > .userstuff, #chapters > .userstuff",
-    );
-    if (chapterBodyCandidates.length > 0) {
-      proseHtml = chapterBodyCandidates.first().html() ?? "";
+    if (targetChapterEl) {
+      const directBody = targetChapterEl.children(".userstuff");
+      if (directBody.length > 0) {
+        proseHtml = directBody.first().html() ?? "";
+      } else {
+        targetChapterEl.find(".userstuff").each((_, el) => {
+          if (!proseHtml && $(el).closest(".notes, .summary").length === 0) {
+            proseHtml = $(el).html() ?? "";
+          }
+        });
+      }
     } else {
-      // Fallback: find any .userstuff inside #chapters that is not inside .notes or .summary.
-      $("#chapters .userstuff").each((_, el) => {
-        if (!proseHtml && $(el).closest(".notes, .summary").length === 0) {
-          proseHtml = $(el).html() ?? "";
-        }
-      });
+      const chapterBodyCandidates = $(
+        "#chapters .chapter > .userstuff, #chapters > .userstuff",
+      );
+      if (chapterBodyCandidates.length > 0) {
+        proseHtml = chapterBodyCandidates.first().html() ?? "";
+      } else {
+        // Fallback: find any .userstuff inside #chapters that is not inside .notes or .summary.
+        $("#chapters .userstuff").each((_, el) => {
+          if (!proseHtml && $(el).closest(".notes, .summary").length === 0) {
+            proseHtml = $(el).html() ?? "";
+          }
+        });
+      }
     }
 
     const paragraphs = splitIntoParagraphs(proseHtml);
@@ -821,28 +869,28 @@ export class Ao3Adapter {
         params.set("work_search[other_tag_names]", cleanTag);
       }
       if (query.ao3?.relationships?.length) {
-        const rels = query.ao3.relationships.filter(Boolean);
+        const rels = query.ao3.relationships.map((t) => t.trim()).filter(Boolean);
         if (rels.length > 0) {
           params.set("work_search[relationship_names]", rels.join(","));
         }
       }
       if (query.ao3?.characters?.length) {
-        const chars = query.ao3.characters.filter(Boolean);
+        const chars = query.ao3.characters.map((t) => t.trim()).filter(Boolean);
         if (chars.length > 0) {
           params.set("work_search[character_names]", chars.join(","));
         }
       }
       if (query.ao3?.includeTags?.length) {
-        const freeform = query.ao3.includeTags.filter(Boolean);
+        const freeform = query.ao3.includeTags.map((t) => t.trim()).filter(Boolean);
         if (freeform.length > 0) {
           params.set("work_search[freeform_names]", freeform.join(","));
         }
       }
       if (query.ao3?.excludeTags?.length) {
-        params.set(
-          "work_search[excluded_tag_names]",
-          query.ao3.excludeTags.join(","),
-        );
+        const excluded = query.ao3.excludeTags.map((t) => t.trim()).filter(Boolean);
+        if (excluded.length > 0) {
+          params.set("work_search[excluded_tag_names]", excluded.join(","));
+        }
       }
       if (query.ao3?.rating) {
         params.set("work_search[rating_ids]", AO3_RATING_IDS[query.ao3.rating]);

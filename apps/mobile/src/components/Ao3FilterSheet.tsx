@@ -66,6 +66,10 @@ const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
   { value: "relevance", label: "Best Match" },
 ];
 
+function coerceAo3Sort(value: SearchSort): SearchSort {
+  return SORT_OPTIONS.some((opt) => opt.value === value) ? value : "votes";
+}
+
 const WORD_PRESETS: Array<{
   label: string;
   min?: number;
@@ -160,7 +164,9 @@ export function Ao3FilterSheet({
   const [language, setLanguage] = useState<string | undefined>(
     filters.language,
   );
-  const [selectedSort, setSelectedSort] = useState<SearchSort>(sort);
+  const [selectedSort, setSelectedSort] = useState<SearchSort>(() =>
+    coerceAo3Sort(sort),
+  );
 
   useEffect(() => {
     if (!visible) return;
@@ -178,7 +184,7 @@ export function Ao3FilterSheet({
     setMinWordsRaw(filters.minWords ? String(filters.minWords) : "");
     setMaxWordsRaw(filters.maxWords ? String(filters.maxWords) : "");
     setLanguage(filters.language);
-    setSelectedSort(sort);
+    setSelectedSort(coerceAo3Sort(sort));
   }, [visible, filters, sort]);
 
   const toggleWarning = (code: string) => {

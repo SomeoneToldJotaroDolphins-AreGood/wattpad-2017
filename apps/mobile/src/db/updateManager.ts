@@ -40,6 +40,10 @@ export function checkLibraryUpdates(
       fetchWork: (target, signal) =>
         apiClient.getWork(target.source, target.sourceId, signal),
       onWorkChecked: async (result) => {
+        if (result.latestWork.isLocked && result.latestWork.chapters.length === 0) {
+          await setWorkLastCheckedAt(result.workId, Date.now());
+          return;
+        }
         // Refresh cached metadata; keep library status / unread state intact.
         await upsertWork(result.latestWork);
         if (result.newChapters.length > 0) {

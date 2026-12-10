@@ -815,6 +815,7 @@ export function ReaderPagingStage({
         ) : (
           <View style={[styles.restingPage, pageCardPaddingStyle]}>
             <ScrollView
+              key={`page-${chapterKey}-${pageIndex}`}
               style={styles.pageInner}
               contentContainerStyle={styles.pageInnerContent}
               bounces={false}

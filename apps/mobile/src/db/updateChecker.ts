@@ -52,6 +52,16 @@ export function detectNewChapters(
       .slice(target.knownChapterCount)
       .map((stub) => ({ id: stub.id, title: stub.title, index: stub.index }));
   }
+  if (
+    target.knownChapterIds.length === 1 &&
+    target.knownChapterIds[0] === "single" &&
+    latestWork.chapters.length > 0 &&
+    latestWork.chapters[0]?.id !== "single"
+  ) {
+    return latestWork.chapters
+      .slice(1)
+      .map((stub) => ({ id: stub.id, title: stub.title, index: stub.index }));
+  }
   const known = new Set(target.knownChapterIds);
   const fresh: DetectedChapter[] = [];
   for (const stub of latestWork.chapters) {
