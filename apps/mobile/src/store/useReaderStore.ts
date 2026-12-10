@@ -1,6 +1,17 @@
 import { create } from "zustand";
 import * as SecureStore from "expo-secure-store";
 import {
+  deleteAppSetting,
+  getAppSetting,
+  setAppSetting,
+} from "../db/schema";
+import {
+  readPreferenceWithMigration,
+  writePreference,
+  type PreferenceDbAdapter,
+  type SecureAdapter,
+} from "./preferencePersistence";
+import {
   DEFAULT_READER_SETTINGS,
   MAX_AUTO_SCROLL_SPEED,
   MAX_FONT_SIZE,
@@ -73,10 +84,27 @@ function toValues(state: ReaderSettingsValues): ReaderSettingsValues {
   };
 }
 
+const dbAdapter: PreferenceDbAdapter = {
+  get: getAppSetting,
+  set: setAppSetting,
+  delete: deleteAppSetting,
+};
+
+const secureAdapter: SecureAdapter = {
+  isAvailable: () => SecureStore.isAvailableAsync(),
+  get: (key) => SecureStore.getItemAsync(key),
+  set: (key, value) => SecureStore.setItemAsync(key, value),
+  delete: (key) => SecureStore.deleteItemAsync(key),
+};
+
 async function persist(state: ReaderSettingsValues): Promise<void> {
   try {
-    if (!(await SecureStore.isAvailableAsync())) return;
-    await SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify(toValues(state)));
+    await writePreference(
+      STORAGE_KEY,
+      JSON.stringify(toValues(state)),
+      dbAdapter,
+      secureAdapter,
+    );
   } catch {
     // Persistence is best-effort; reading settings still apply in-session.
   }
@@ -93,15 +121,17 @@ export const useReaderStore = create<ReaderSettingsState>((set, get) => {
 
     hydrate: async () => {
       try {
-        if (await SecureStore.isAvailableAsync()) {
-          const raw = await SecureStore.getItemAsync(STORAGE_KEY);
-          if (raw) {
-            const parsed = parseReaderSettings(raw);
-            if (parsed) set(parsed);
-          }
+        const raw = await readPreferenceWithMigration(
+          STORAGE_KEY,
+          dbAdapter,
+          secureAdapter,
+        );
+        if (raw) {
+          const parsed = parseReaderSettings(raw);
+          if (parsed) set(parsed);
         }
       } catch {
-        // Fall back to defaults when SecureStore is unavailable.
+        // Fall back to defaults when storage is unavailable.
       }
       set({ hydrated: true });
     },

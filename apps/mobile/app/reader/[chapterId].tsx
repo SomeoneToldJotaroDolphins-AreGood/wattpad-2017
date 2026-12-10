@@ -75,8 +75,13 @@ import { getReaderPalette, TOKENS } from "../../src/theme/tokens";
 import { computeReadingProgress, formatRelativeTime } from "../../src/utils/format";
 import {
   buildPages,
+  buildPagingLayoutSignature,
   clampPageIndex,
+  createParagraphMeasureBuffer,
+  isMeasurementComplete,
   pageIndexOfParagraph,
+  recordMeasuredHeight,
+  type ParagraphMeasureBuffer,
   type ReaderPage,
 } from "../../src/utils/paging";
 import {
@@ -91,6 +96,7 @@ import {
 
 const SAVE_INTERVAL_MS = 3000;
 const AUTO_SCROLL_BASE_PX_PER_SEC = 36;
+const EMPTY_PAGING_MEASUREMENT = { signature: "", heights: [] as number[] };
 
 interface NoteBoxProps {
   label: string;
@@ -172,10 +178,14 @@ function ProgressScrubber({
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
       onStartShouldSetResponder={() => true}
       onMoveShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
       onResponderGrant={(event) => applyTouch(event.nativeEvent.locationX)}
       onResponderMove={(event) => applyTouch(event.nativeEvent.locationX)}
     >
-      <View style={[styles.readerProgressTrack, { backgroundColor: trackColor }]}>
+      <View
+        style={[styles.readerProgressTrack, { backgroundColor: trackColor }]}
+        pointerEvents="none"
+      >
         <View
           style={[
             styles.readerProgressFill,
@@ -269,11 +279,14 @@ export default function ReaderScreen() {
   const [chapterProgress, setChapterProgress] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [paragraphHeights, setParagraphHeights] = useState<number[]>([]);
+  const [pagingMeasurement, setPagingMeasurement] = useState<{
+    signature: string;
+    heights: number[];
+  }>(EMPTY_PAGING_MEASUREMENT);
+  const [scrollJumpTick, setScrollJumpTick] = useState(0);
   const [pageIndex, setPageIndex] = useState(0);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
-  const [measurePass, setMeasurePass] = useState(false);
 
   const scrollRef = useRef<ScrollViewInstance>(null);
   const scrollOffsetRef = useRef(0);
@@ -287,6 +300,13 @@ export default function ReaderScreen() {
   const pageIndexRef = useRef(0);
   const pagesRef = useRef<ReaderPage[]>([]);
   const readingModeRef = useRef(readingMode);
+  const measureBufferRef = useRef<ParagraphMeasureBuffer | null>(null);
+  const scrollParagraphHeightsRef = useRef<number[]>([]);
+  const activeLayoutSignatureRef = useRef("");
+  const paragraphCountRef = useRef(0);
+  const currentPagingAnchorRef = useRef(0);
+  const pendingRelayoutAnchorRef = useRef<number | null>(null);
+  const lastPaginationContextRef = useRef<{ chapterId: string; key: string } | null>(null);
   const paragraphHeightsRef = useRef<number[]>([]);
   const paragraphYsRef = useRef<number[]>([]);
   const headerHeightRef = useRef(0);
@@ -305,7 +325,6 @@ export default function ReaderScreen() {
   votedRef.current = voted;
   pageIndexRef.current = pageIndex;
   readingModeRef.current = readingMode;
-  paragraphHeightsRef.current = paragraphHeights;
   headerHeightRef.current = headerHeight;
   paragraphGapRef.current = paragraphGap;
   brightnessRef.current = brightness;
@@ -394,9 +413,15 @@ export default function ReaderScreen() {
       maxScrollRef.current = 0;
       scrollAnchorRef.current = 0;
       paragraphYsRef.current = [];
+      measureBufferRef.current = null;
+      setPagingMeasurement(EMPTY_PAGING_MEASUREMENT);
+      scrollParagraphHeightsRef.current = [];
+      paragraphHeightsRef.current = [];
+      pendingRelayoutAnchorRef.current = null;
+      currentPagingAnchorRef.current = 0;
+      lastPaginationContextRef.current = null;
       setChapterProgress(0);
       setPageIndex(0);
-      setMeasurePass(false);
       setHeaderHeight(0);
       setFooterHeight(0);
 
@@ -441,7 +466,9 @@ export default function ReaderScreen() {
 
       if (cancelled || !loaded) return;
       setChapter(loaded);
-      setParagraphHeights(new Array(loaded.paragraphs.length).fill(0));
+      const zeroHeights = new Array(loaded.paragraphs.length).fill(0);
+      scrollParagraphHeightsRef.current = zeroHeights;
+      paragraphHeightsRef.current = zeroHeights;
       paragraphYsRef.current = new Array(loaded.paragraphs.length).fill(0);
 
       try {
@@ -592,36 +619,50 @@ export default function ReaderScreen() {
   }, []);
 
   const paragraphs = chapter?.paragraphs ?? [];
+  paragraphCountRef.current = paragraphs.length;
 
-  // Paging needs every paragraph measured once. A hidden full-chapter layout
-  // pass measures them all; only then do we split into pages.
-  const heightsMeasured =
-    paragraphHeights.length > 0 && paragraphHeights.every((h) => h > 0);
+  const layoutSignature = useMemo(
+    () =>
+      buildPagingLayoutSignature({
+        chapterId: chapter?.id ?? "",
+        paragraphCount: paragraphs.length,
+        contentWidth,
+        fontSize,
+        fontFamily,
+        lineSpacing,
+        textAlign,
+        paragraphIndent,
+        showInlineComments,
+      }),
+    [
+      chapter?.id,
+      paragraphs.length,
+      contentWidth,
+      fontSize,
+      fontFamily,
+      lineSpacing,
+      textAlign,
+      paragraphIndent,
+      showInlineComments,
+    ],
+  );
+  activeLayoutSignatureRef.current = layoutSignature;
 
-  useEffect(() => {
-    if (readingMode === "paging" && !measurePass && chapter && contentWidth > 0) {
-      setMeasurePass(true);
-    }
-    if (readingMode === "scroll" && measurePass) {
-      setMeasurePass(false);
-    }
-  }, [readingMode, measurePass, chapter, contentWidth]);
+  // Paging needs every paragraph measured once per layout signature. A hidden
+  // measurement layer keyed by `layoutSignature` remounts cleanly on formatting
+  // changes so every paragraph re-fires `onLayout`.
+  const heightsMeasured = isMeasurementComplete(
+    pagingMeasurement,
+    layoutSignature,
+    paragraphs.length,
+  );
+  const needsMeasurement =
+    readingMode === "paging" && layoutSignature.length > 0 && !heightsMeasured;
 
-  // Re-measure when typography or layout options invalidate cached heights.
-  useEffect(() => {
-    setParagraphHeights((prev) => prev.map(() => 0));
-    setMeasurePass(readingMode === "paging");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    fontSize,
-    fontFamily,
-    lineSpacing,
-    textAlign,
-    paragraphSpacing,
-    paragraphIndent,
-    showInlineComments,
-    contentWidth,
-  ]);
+  paragraphHeightsRef.current =
+    readingMode === "paging" && heightsMeasured
+      ? pagingMeasurement.heights
+      : scrollParagraphHeightsRef.current;
 
   const pages = useMemo(() => {
     const pageHeight = viewport.height;
@@ -629,7 +670,7 @@ export default function ReaderScreen() {
       return [];
     }
     return buildPages(
-      paragraphHeights,
+      pagingMeasurement.heights,
       pageHeight,
       paragraphGap,
       pageHeight - headerHeight,
@@ -637,7 +678,7 @@ export default function ReaderScreen() {
     );
   }, [
     readingMode,
-    paragraphHeights,
+    pagingMeasurement.heights,
     viewport.height,
     heightsMeasured,
     paragraphGap,
@@ -648,19 +689,73 @@ export default function ReaderScreen() {
   pagesRef.current = pages;
 
   const safePageIndex = clampPageIndex(pageIndex, pages.length);
+  const paginationKey = `${layoutSignature}|${paragraphGap}`;
 
-  const measureParagraph = useCallback(
-    (index: number, event: LayoutChangeEvent, isMeasurementLayer: boolean) => {
-      const { height, y } = event.nativeEvent.layout;
-      if (!isMeasurementLayer && readingModeRef.current === "scroll") {
-        paragraphYsRef.current[index] = y;
+  if (
+    readingMode === "paging" &&
+    pages.length > 0 &&
+    restoredRef.current &&
+    pendingRelayoutAnchorRef.current === null &&
+    lastPaginationContextRef.current?.chapterId === chapter?.id &&
+    lastPaginationContextRef.current?.key === paginationKey
+  ) {
+    currentPagingAnchorRef.current = pages[safePageIndex]?.startIndex ?? 0;
+  }
+
+  useEffect(() => {
+    if (readingMode !== "paging" || !chapter) return;
+    const prev = lastPaginationContextRef.current;
+    if (
+      prev &&
+      prev.chapterId === chapter.id &&
+      prev.key !== paginationKey &&
+      restoredRef.current &&
+      !pendingSyncToPagingRef.current &&
+      pendingJumpParagraphRef.current === null &&
+      pendingRelayoutAnchorRef.current === null
+    ) {
+      pendingRelayoutAnchorRef.current = currentPagingAnchorRef.current;
+    }
+    lastPaginationContextRef.current = { chapterId: chapter.id, key: paginationKey };
+    if (
+      pages.length > 0 &&
+      pendingRelayoutAnchorRef.current !== null &&
+      !pendingSyncToPagingRef.current &&
+      pendingJumpParagraphRef.current === null
+    ) {
+      const anchor = pendingRelayoutAnchorRef.current;
+      pendingRelayoutAnchorRef.current = null;
+      setPageIndex(clampPageIndex(pageIndexOfParagraph(pages, anchor), pages.length));
+    }
+  }, [readingMode, chapter, paginationKey, pages]);
+
+  const measurePagingParagraph = useCallback(
+    (index: number, height: number, signature: string) => {
+      if (signature !== activeLayoutSignatureRef.current) return;
+      const count = paragraphCountRef.current;
+      let buffer = measureBufferRef.current;
+      if (!buffer || buffer.signature !== signature || buffer.heights.length !== count) {
+        buffer = createParagraphMeasureBuffer(signature, count);
+        measureBufferRef.current = buffer;
       }
-      setParagraphHeights((prev) => {
-        if (prev[index] === height) return prev;
-        const next = [...prev];
-        next[index] = height;
-        return next;
-      });
+      if (recordMeasuredHeight(buffer, index, height)) {
+        setPagingMeasurement({
+          signature,
+          heights: buffer.heights.map((h) => h ?? 0),
+        });
+      }
+    },
+    [],
+  );
+
+  const measureScrollParagraph = useCallback(
+    (index: number, event: LayoutChangeEvent) => {
+      const { height, y } = event.nativeEvent.layout;
+      paragraphYsRef.current[index] = y;
+      scrollParagraphHeightsRef.current[index] = height;
+      if (pendingJumpParagraphRef.current === index && !restoredRef.current) {
+        setScrollJumpTick((t) => t + 1);
+      }
     },
     [],
   );
@@ -698,7 +793,7 @@ export default function ReaderScreen() {
 
   // Restore saved position or jump to requested bookmark paragraph once content width is known.
   useEffect(() => {
-    if (restoredRef.current || !chapter || contentWidth <= 0) return;
+    if (loading || restoredRef.current || !chapter || contentWidth <= 0) return;
     const jumpTarget = pendingJumpParagraphRef.current;
     if (jumpTarget !== null) {
       if (readingMode === "paging") {
@@ -708,7 +803,14 @@ export default function ReaderScreen() {
         setPageIndex(clampPageIndex(pageIndexOfParagraph(pages, jumpTarget), pages.length));
         return;
       }
-      if (paragraphHeights.length > 0 && paragraphHeights[jumpTarget] === 0 && jumpTarget > 0) {
+      const measuredY = paragraphYsRef.current[jumpTarget] ?? 0;
+      const measuredH = scrollParagraphHeightsRef.current[jumpTarget] ?? 0;
+      if (
+        jumpTarget > 0 &&
+        jumpTarget < paragraphs.length &&
+        measuredY === 0 &&
+        measuredH === 0
+      ) {
         return;
       }
       restoredRef.current = true;
@@ -717,11 +819,15 @@ export default function ReaderScreen() {
       return;
     }
 
+    if (readingMode === "paging" && paragraphs.length > 0 && pages.length === 0) {
+      return;
+    }
+
     const pending = pendingRestoreRef.current;
     restoredRef.current = true;
     if (!pending) return;
     if (readingMode === "paging") {
-      setPageIndex(pending.pageIndex);
+      setPageIndex(clampPageIndex(pending.pageIndex, pages.length));
       return;
     }
     if (pending.scrollOffset > 0) {
@@ -730,7 +836,16 @@ export default function ReaderScreen() {
         scrollOffsetRef.current = pending.scrollOffset;
       });
     }
-  }, [chapter, contentWidth, pages, paragraphHeights, readingMode, jumpToParagraph]);
+  }, [
+    loading,
+    chapter,
+    contentWidth,
+    pages,
+    paragraphs.length,
+    scrollJumpTick,
+    readingMode,
+    jumpToParagraph,
+  ]);
 
   // Mode switches: carry the reading position across scroll <-> paging.
   const prevModeRef = useRef(readingMode);
@@ -1082,28 +1197,37 @@ export default function ReaderScreen() {
     paragraph: UnifiedParagraph,
     index: number,
     isMeasurementLayer = false,
-  ) => (
-    <View
-      key={`${isMeasurementLayer ? "m" : "p"}-${paragraph.paragraphId ?? index}`}
-      style={{ marginBottom: paragraphGap }}
-      onLayout={(event) => measureParagraph(index, event, isMeasurementLayer)}
-    >
-      <ReaderParagraph
-        paragraph={paragraph}
-        palette={palette}
-        fontSize={fontSize}
-        fontFamily={fontFamily}
-        lineSpacing={lineSpacing}
-        contentWidth={contentWidth}
-        textAlign={textAlign}
-        paragraphIndent={paragraphIndent}
-        showInlineComments={showInlineComments}
-        highlightQuery={searchOpen ? searchQuery : undefined}
-        isActiveMatch={activeMatch?.paragraphIndex === index}
-        onCommentsPress={(p) => void openComments(p)}
-      />
-    </View>
-  );
+  ) => {
+    const onLayout = isMeasurementLayer
+      ? (event: LayoutChangeEvent) =>
+          measurePagingParagraph(index, event.nativeEvent.layout.height, layoutSignature)
+      : readingMode === "scroll"
+        ? (event: LayoutChangeEvent) => measureScrollParagraph(index, event)
+        : undefined;
+    return (
+      <View
+        key={`${isMeasurementLayer ? "m" : "p"}-${index}-${paragraph.paragraphId ?? ""}`}
+        collapsable={isMeasurementLayer ? false : undefined}
+        style={{ marginBottom: paragraphGap }}
+        onLayout={onLayout}
+      >
+        <ReaderParagraph
+          paragraph={paragraph}
+          palette={palette}
+          fontSize={fontSize}
+          fontFamily={fontFamily}
+          lineSpacing={lineSpacing}
+          contentWidth={contentWidth}
+          textAlign={textAlign}
+          paragraphIndent={paragraphIndent}
+          showInlineComments={showInlineComments}
+          highlightQuery={searchOpen ? searchQuery : undefined}
+          isActiveMatch={activeMatch?.paragraphIndex === index}
+          onCommentsPress={(p) => void openComments(p)}
+        />
+      </View>
+    );
+  };
 
   const chapterHeader = chapter ? (
     <View
@@ -1173,10 +1297,14 @@ export default function ReaderScreen() {
   // Hidden measurement pass: lay out the entire chapter off-screen so every
   // paragraph reports a real height before paging splits it.
   const measurementLayer =
-    measurePass && chapter && contentWidth > 0 ? (
+    needsMeasurement && chapter ? (
       <View
+        key={layoutSignature}
+        collapsable={false}
         style={[styles.measureLayer, { width: contentWidth }]}
         pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
       >
         {chapterHeader}
         {paragraphs.map((p, i) => renderParagraph(p, i, true))}

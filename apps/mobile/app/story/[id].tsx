@@ -5,6 +5,7 @@ import {
   FlatList,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -14,6 +15,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -94,6 +96,7 @@ export default function StoryDetailScreen() {
   );
   const downloadAbortRef = useRef<AbortController | null>(null);
   const modalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingMenuActionRef = useRef<(() => void) | null>(null);
 
   const loadLocalState = useCallback(async () => {
     if (!workId) {
@@ -152,8 +155,37 @@ export default function StoryDetailScreen() {
     return () => {
       downloadAbortRef.current?.abort();
       if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+      pendingMenuActionRef.current = null;
     };
   }, []);
+
+  const flushPendingMenuAction = useCallback(() => {
+    if (modalTimerRef.current) {
+      clearTimeout(modalTimerRef.current);
+      modalTimerRef.current = null;
+    }
+    const action = pendingMenuActionRef.current;
+    pendingMenuActionRef.current = null;
+    action?.();
+  }, []);
+
+  const closeMenuAndRun = useCallback(
+    (action: () => void) => {
+      if (modalTimerRef.current) {
+        clearTimeout(modalTimerRef.current);
+        modalTimerRef.current = null;
+      }
+      if (Platform.OS === "ios") {
+        pendingMenuActionRef.current = action;
+        setMenuOpen(false);
+        modalTimerRef.current = setTimeout(flushPendingMenuAction, 450);
+        return;
+      }
+      setMenuOpen(false);
+      action();
+    },
+    [flushPendingMenuAction],
+  );
 
   const work: UnifiedWork | null =
     remoteQuery.data ?? localRecord?.work ?? null;
@@ -225,9 +257,13 @@ export default function StoryDetailScreen() {
     if (!targetChapterId) {
       const savedProgress = localRecord?.progress;
       if (savedProgress) {
+        const hasValidSavedId =
+          Boolean(savedProgress.chapterId) &&
+          savedProgress.chapterId !== "completed";
         const matchesSaved =
-          work.chapters.length === 0 ||
-          work.chapters.some((ch) => ch.id === savedProgress.chapterId);
+          hasValidSavedId &&
+          (work.chapters.length === 0 ||
+            work.chapters.some((ch) => ch.id === savedProgress.chapterId));
         if (matchesSaved) {
           targetChapterId = savedProgress.chapterId;
         } else {
@@ -390,29 +426,30 @@ export default function StoryDetailScreen() {
 
   const handleRemoveFromLibrary = () => {
     if (!work) return;
-    setMenuOpen(false);
-    Alert.alert(
-      "Remove from Library",
-      `Remove "${work.title}" and all downloaded chapters from this device?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Remove",
-          style: "destructive",
-          onPress: () => {
-            const coverUri = localRecord?.localCoverUri;
-            void removeWorkFromLibrary(work.id)
-              .then(() => {
-                deleteLocalCoverFile(coverUri);
-                return loadLocalState();
-              })
-              .catch(() => {
-                Alert.alert("Library Error", "Could not remove story.");
-              });
+    closeMenuAndRun(() => {
+      Alert.alert(
+        "Remove from Library",
+        `Remove "${work.title}" and all downloaded chapters from this device?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Remove",
+            style: "destructive",
+            onPress: () => {
+              const coverUri = localRecord?.localCoverUri;
+              void removeWorkFromLibrary(work.id)
+                .then(() => {
+                  deleteLocalCoverFile(coverUri);
+                  return loadLocalState();
+                })
+                .catch(() => {
+                  Alert.alert("Library Error", "Could not remove story.");
+                });
+            },
           },
-        },
-      ],
-    );
+        ],
+      );
+    });
   };
 
   const handleTagPress = (tag: string, kind: TagGroupKind) => {
@@ -481,9 +518,11 @@ export default function StoryDetailScreen() {
   const summaryText = stripHtmlToText(work.summary);
   const currentChapterIndex = localRecord?.progress?.chapterIndex ?? -1;
   const authorInitial = (work.author.name.trim()[0] ?? "?").toUpperCase();
+  const updatedLabel = work.updatedAt ? formatRelativeTime(work.updatedAt) : "";
 
   return (
     <View style={styles.screen}>
+      <StatusBar style="light" />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 24, 32) }}
@@ -719,10 +758,8 @@ export default function StoryDetailScreen() {
             </Text>
           ) : null}
 
-          {work.updatedAt ? (
-            <Text style={styles.metaText}>
-              Updated {formatRelativeTime(work.updatedAt)}
-            </Text>
+          {updatedLabel ? (
+            <Text style={styles.metaText}>Updated {updatedLabel}</Text>
           ) : null}
         </View>
 
@@ -888,6 +925,7 @@ export default function StoryDetailScreen() {
         transparent
         animationType="fade"
         onRequestClose={() => setMenuOpen(false)}
+        onDismiss={flushPendingMenuAction}
       >
         <Pressable
           style={styles.modalBackdrop}
@@ -904,12 +942,7 @@ export default function StoryDetailScreen() {
               style={styles.menuRow}
               accessibilityRole="button"
               onPress={() => {
-                setMenuOpen(false);
-                if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
-                modalTimerRef.current = setTimeout(
-                  () => setListModalOpen(true),
-                  180,
-                );
+                closeMenuAndRun(() => setListModalOpen(true));
               }}
             >
               <ListPlus size={18} color={TOKENS.colors.textPrimary} />

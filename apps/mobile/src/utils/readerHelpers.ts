@@ -62,6 +62,10 @@ export function formatReadingTimeLeft(minutes: number): string {
   return mins === 0 ? `${hrs}h left` : `${hrs}h ${mins}m left`;
 }
 
+function escapeRegExp(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /** Finds all case-insensitive non-overlapping matches in plain-text paragraphs. */
 export function findParagraphMatches(
   paragraphs: readonly UnifiedParagraph[],
@@ -69,23 +73,25 @@ export function findParagraphMatches(
 ): SearchMatch[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
-  const needle = trimmed.toLowerCase();
+  const pattern = escapeRegExp(trimmed);
   const matches: SearchMatch[] = [];
 
   for (let i = 0; i < paragraphs.length; i++) {
     const p = paragraphs[i];
     if (!p) continue;
-    const haystack = stripHtmlToText(p.html).toLowerCase();
-    let offset = 0;
-    while (offset <= haystack.length - needle.length) {
-      const idx = haystack.indexOf(needle, offset);
-      if (idx === -1) break;
+    const haystack = stripHtmlToText(p.html);
+    const re = new RegExp(pattern, "gi");
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(haystack)) !== null) {
+      if (match[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
       matches.push({
         paragraphIndex: i,
-        start: idx,
-        end: idx + needle.length,
+        start: match.index,
+        end: match.index + match[0].length,
       });
-      offset = idx + needle.length;
     }
   }
   return matches;
@@ -99,25 +105,28 @@ export function splitTextWithHighlights(
   const trimmed = query.trim();
   if (!trimmed || !text) return [{ text, highlighted: false }];
 
-  const lowerText = text.toLowerCase();
-  const needle = trimmed.toLowerCase();
+  const re = new RegExp(escapeRegExp(trimmed), "gi");
   const segments: HighlightSegment[] = [];
   let cursor = 0;
+  let match: RegExpExecArray | null;
 
-  while (cursor < text.length) {
-    const idx = lowerText.indexOf(needle, cursor);
-    if (idx === -1) {
-      segments.push({ text: text.slice(cursor), highlighted: false });
-      break;
+  while ((match = re.exec(text)) !== null) {
+    if (match[0].length === 0) {
+      re.lastIndex += 1;
+      continue;
     }
-    if (idx > cursor) {
-      segments.push({ text: text.slice(cursor, idx), highlighted: false });
+    if (match.index > cursor) {
+      segments.push({ text: text.slice(cursor, match.index), highlighted: false });
     }
     segments.push({
-      text: text.slice(idx, idx + needle.length),
+      text: match[0],
       highlighted: true,
     });
-    cursor = idx + needle.length;
+    cursor = match.index + match[0].length;
+  }
+
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor), highlighted: false });
   }
 
   return segments.length > 0 ? segments : [{ text, highlighted: false }];

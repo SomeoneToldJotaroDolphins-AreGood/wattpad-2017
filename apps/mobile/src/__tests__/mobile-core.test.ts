@@ -14,11 +14,20 @@ import { getReaderPalette, TOKENS } from "../theme/tokens";
 import {
   computeReadingProgress,
   formatCompactCount,
+  formatRelativeTime,
   getAo3CoverPalette,
   normalizeProgressFraction,
   parseDirectWorkInput,
 } from "../utils/format";
 import { resolveCoverUri, toStoredCoverPath } from "../utils/coverPath";
+import {
+  readPreferenceWithMigration,
+  readSecret,
+  writePreference,
+  writeSecret,
+  type PreferenceDbAdapter,
+  type SecureAdapter,
+} from "../store/preferencePersistence";
 import { handleWattpadProxyRequest } from "../../../../infra/wattpad-proxy/src/index.js";
 
 describe("2017 design tokens & formatting", () => {
@@ -70,6 +79,13 @@ describe("2017 design tokens & formatting", () => {
     assert.equal(parseDirectWorkInput("wp:4242"), "wp:4242");
     assert.equal(parseDirectWorkInput("ao3:999"), "ao3:999");
     assert.equal(parseDirectWorkInput("slow burn fantasy"), null);
+
+    const refNow = Date.UTC(2024, 9, 15, 17, 42, 0); // 2024-10-15T17:42:00Z
+    assert.equal(formatRelativeTime("Tue 15 Oct 2024 03:42PM UTC", refNow), "2h ago");
+    assert.equal(formatRelativeTime("14 Oct 2024", refNow), "1d ago");
+    assert.equal(formatRelativeTime("2024-10-14", refNow), "1d ago");
+    assert.equal(formatRelativeTime("", refNow), "");
+    assert.equal(formatRelativeTime("not-a-date", refNow), "");
   });
 });
 
@@ -960,5 +976,196 @@ describe("Wattpad fallback proxy & DirectClient media routing", () => {
         }),
     );
     assert.equal(badRedirectRes.status, 403);
+
+    // Upstream network rejections should return 502 with CORS headers instead of throwing.
+    const networkErrRes = await handleWattpadProxyRequest(
+      new Request(
+        "https://worker.example/proxy?url=" +
+          encodeURIComponent("https://www.wattpad.com/api/v3/stories/1"),
+      ),
+      async () => {
+        throw new TypeError("fetch failed");
+      },
+    );
+    assert.equal(networkErrRes.status, 502);
+    assert.equal(networkErrRes.headers.get("access-control-allow-origin"), "*");
+
+    // Redirect responses cancel their intermediate stream body before following.
+    let redirectCanceled = false;
+    let hopCount = 0;
+    const redirectRes = await handleWattpadProxyRequest(
+      new Request(
+        "https://worker.example/proxy?url=" +
+          encodeURIComponent("https://www.wattpad.com/api/v3/stories/1"),
+      ),
+      async () => {
+        hopCount += 1;
+        if (hopCount === 1) {
+          return {
+            status: 302,
+            headers: new Headers({ Location: "https://api.wattpad.com/v4/stories" }),
+            body: {
+              cancel: async () => {
+                redirectCanceled = true;
+              },
+            },
+          } as unknown as Response;
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    );
+    assert.equal(redirectRes.status, 200);
+    assert.equal(redirectCanceled, true);
+  });
+});
+
+describe("preferencePersistence (SQLite-first + iOS Keychain fallback)", () => {
+  function createMemoryDb(): {
+    map: Map<string, string>;
+    db: PreferenceDbAdapter;
+  } {
+    const map = new Map<string, string>();
+    return {
+      map,
+      db: {
+        get: async (key) => map.get(key) ?? null,
+        set: async (key, value) => {
+          map.set(key, value);
+        },
+        delete: async (key) => {
+          map.delete(key);
+        },
+      },
+    };
+  }
+
+  function createBrokenKeychain(): SecureAdapter {
+    const err = new Error(
+      "Could not access Keychain (OSStatus -34018: errSecMissingEntitlement)",
+    );
+    return {
+      isAvailable: async () => true,
+      get: async () => {
+        throw err;
+      },
+      set: async () => {
+        throw err;
+      },
+      delete: async () => {
+        throw err;
+      },
+    };
+  }
+
+  it("persists non-secret preferences to SQLite even when SecureStore throws", async () => {
+    const { map, db } = createMemoryDb();
+    const brokenSecure = createBrokenKeychain();
+
+    await writePreference("display_name", "  Ada Lovelace  ", db, brokenSecure);
+    assert.equal(map.get("display_name"), "Ada Lovelace");
+
+    const loaded = await readPreferenceWithMigration(
+      "display_name",
+      db,
+      brokenSecure,
+    );
+    assert.equal(loaded, "Ada Lovelace");
+  });
+
+  it("migrates legacy SecureStore values into SQLite on first read", async () => {
+    const { map, db } = createMemoryDb();
+    const secureMap = new Map<string, string>([
+      ["reader_settings_v1", '{"theme":"sepia"}'],
+    ]);
+    const secure: SecureAdapter = {
+      isAvailable: async () => true,
+      get: async (k) => secureMap.get(k) ?? null,
+      set: async (k, v) => {
+        secureMap.set(k, v);
+      },
+      delete: async (k) => {
+        secureMap.delete(k);
+      },
+    };
+
+    const firstRead = await readPreferenceWithMigration(
+      "reader_settings_v1",
+      db,
+      secure,
+    );
+    assert.equal(firstRead, '{"theme":"sepia"}');
+    assert.equal(map.get("reader_settings_v1"), '{"theme":"sepia"}');
+
+    // Subsequent reads succeed from SQLite even if Keychain later fails.
+    const secondRead = await readPreferenceWithMigration(
+      "reader_settings_v1",
+      db,
+      createBrokenKeychain(),
+    );
+    assert.equal(secondRead, '{"theme":"sepia"}');
+  });
+
+  it("deletes cleared preferences from SQLite and best-effort deletes from SecureStore", async () => {
+    const { map, db } = createMemoryDb();
+    map.set("recent_searches", '["ao3"]');
+    const deletedKeys: string[] = [];
+    const secure: SecureAdapter = {
+      isAvailable: async () => true,
+      get: async () => null,
+      set: async () => undefined,
+      delete: async (k) => {
+        deletedKeys.push(k);
+      },
+    };
+
+    await writePreference("recent_searches", "   ", db, secure);
+    assert.equal(map.has("recent_searches"), false);
+    assert.deepEqual(deletedKeys, ["recent_searches"]);
+
+    // Also survives when Keychain delete throws.
+    map.set("recent_searches", '["wattpad"]');
+    await writePreference("recent_searches", "", db, createBrokenKeychain());
+    assert.equal(map.has("recent_searches"), false);
+  });
+
+  it("writes secrets strictly to SecureStore and throws when Keychain fails", async () => {
+    const brokenSecure = createBrokenKeychain();
+
+    await assert.rejects(
+      () => writeSecret("ao3_cookie", "_otwarchive_session=abc", brokenSecure),
+      /OSStatus -34018/,
+    );
+    await assert.rejects(
+      () =>
+        writeSecret("ao3_cookie", "_otwarchive_session=abc", {
+          isAvailable: async () => false,
+          get: async () => null,
+          set: async () => undefined,
+          delete: async () => undefined,
+        }),
+      /Secure storage is unavailable/,
+    );
+    assert.equal(await readSecret("ao3_cookie", brokenSecure), "");
+
+    const secretMap = new Map<string, string>();
+    const workingSecure: SecureAdapter = {
+      isAvailable: async () => true,
+      get: async (k) => secretMap.get(k) ?? null,
+      set: async (k, v) => {
+        secretMap.set(k, v);
+      },
+      delete: async (k) => {
+        secretMap.delete(k);
+      },
+    };
+    await writeSecret("ao3_cookie", "  cookie=123  ", workingSecure);
+    assert.equal(secretMap.get("ao3_cookie"), "cookie=123");
+    assert.equal(await readSecret("ao3_cookie", workingSecure), "cookie=123");
+
+    await writeSecret("ao3_cookie", "", workingSecure);
+    assert.equal(secretMap.has("ao3_cookie"), false);
   });
 });

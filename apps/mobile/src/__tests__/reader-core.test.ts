@@ -3,8 +3,12 @@ import { describe, it } from "node:test";
 import { parseParagraphHtml, richNodesToText } from "../utils/richText";
 import {
   buildPages,
+  buildPagingLayoutSignature,
   clampPageIndex,
+  createParagraphMeasureBuffer,
+  isMeasurementComplete,
   pageIndexOfParagraph,
+  recordMeasuredHeight,
 } from "../utils/paging";
 import { computeReadingProgress } from "../utils/format";
 import { parseReaderSettings } from "../store/readerSettings";
@@ -157,6 +161,91 @@ describe("Reader paging math", () => {
     assert.equal(clampPageIndex(7, 0), 0);
     assert.equal(clampPageIndex(1, 3), 1);
   });
+
+  it("builds layout signatures only when ready and invalidates on formatting changes", () => {
+    const base = {
+      chapterId: "ch-1",
+      paragraphCount: 4,
+      contentWidth: 320.124,
+      fontSize: 17,
+      fontFamily: "georgia",
+      lineSpacing: "normal",
+      textAlign: "left",
+      paragraphIndent: false,
+      showInlineComments: true,
+    };
+    assert.equal(buildPagingLayoutSignature({ ...base, chapterId: "" }), "");
+    assert.equal(buildPagingLayoutSignature({ ...base, paragraphCount: 0 }), "");
+    assert.equal(buildPagingLayoutSignature({ ...base, contentWidth: 0 }), "");
+
+    const sig = buildPagingLayoutSignature(base);
+    assert.ok(sig.length > 0);
+    // Rounds sub-pixel width noise consistently.
+    assert.equal(
+      buildPagingLayoutSignature({ ...base, contentWidth: 320.121 }),
+      sig,
+    );
+
+    const changed = [
+      buildPagingLayoutSignature({ ...base, chapterId: "ch-2" }),
+      buildPagingLayoutSignature({ ...base, paragraphCount: 5 }),
+      buildPagingLayoutSignature({ ...base, contentWidth: 310 }),
+      buildPagingLayoutSignature({ ...base, fontSize: 18 }),
+      buildPagingLayoutSignature({ ...base, fontFamily: "mono" }),
+      buildPagingLayoutSignature({ ...base, lineSpacing: "relaxed" }),
+      buildPagingLayoutSignature({ ...base, textAlign: "justify" }),
+      buildPagingLayoutSignature({ ...base, paragraphIndent: true }),
+      buildPagingLayoutSignature({ ...base, showInlineComments: false }),
+    ];
+    for (const nextSig of changed) {
+      assert.notEqual(nextSig, sig);
+    }
+  });
+
+  it("completes measurement buffer out-of-order, accepts 0-height paragraphs, and resets on signature change", () => {
+    const sig1 = "ch-1|3|320|17|georgia|normal|left|0|1";
+    const buffer = createParagraphMeasureBuffer(sig1, 3);
+
+    // Out-of-bounds and partial updates stay incomplete.
+    assert.equal(recordMeasuredHeight(buffer, -1, 20), false);
+    assert.equal(recordMeasuredHeight(buffer, 3, 20), false);
+    assert.equal(recordMeasuredHeight(buffer, 2, 45), false);
+    // Legitimate 0-height paragraph (empty HTML / failed image) counts as measured.
+    assert.equal(recordMeasuredHeight(buffer, 0, 0), false);
+    // Duplicate identical report does not trigger completion before all paragraphs report.
+    assert.equal(recordMeasuredHeight(buffer, 0, 0), false);
+    // Final paragraph completes measurement.
+    assert.equal(recordMeasuredHeight(buffer, 1, 32), true);
+
+    const committed = {
+      signature: sig1,
+      heights: buffer.heights.map((h) => h ?? 0),
+    };
+    assert.deepEqual(committed.heights, [0, 32, 45]);
+    assert.equal(isMeasurementComplete(committed, sig1, 3), true);
+
+    // Duplicate height after completion does not emit another commit.
+    assert.equal(recordMeasuredHeight(buffer, 1, 32), false);
+    // Subsequent height adjustment after completion returns true to update pages.
+    assert.equal(recordMeasuredHeight(buffer, 1, 40), true);
+
+    // Switching formatting invalidates the previous signature immediately until re-measured.
+    const sig2 = "ch-1|3|320|19|georgia|normal|left|0|1";
+    assert.equal(isMeasurementComplete(committed, sig2, 3), false);
+
+    const nextBuffer = createParagraphMeasureBuffer(sig2, 3);
+    assert.equal(recordMeasuredHeight(nextBuffer, 0, 10), false);
+    assert.equal(recordMeasuredHeight(nextBuffer, 1, 36), false);
+    assert.equal(recordMeasuredHeight(nextBuffer, 2, 50), true);
+    assert.equal(
+      isMeasurementComplete(
+        { signature: sig2, heights: nextBuffer.heights.map((h) => h ?? 0) },
+        sig2,
+        3,
+      ),
+      true,
+    );
+  });
 });
 
 describe("Reader settings persistence validation", () => {
@@ -253,6 +342,23 @@ describe("Reader helpers (word count, search, excerpts, swipes)", () => {
       { text: " and ", highlighted: false },
       { text: "light", highlighted: true },
     ]);
+
+    // Unicode case-folding (Turkish İ expands under toLowerCase) must not shift highlight offsets.
+    const turkishInput = "İstanbul hello world";
+    const turkishSegments = splitTextWithHighlights(turkishInput, "HELLO");
+    assert.deepEqual(turkishSegments, [
+      { text: "İstanbul ", highlighted: false },
+      { text: "hello", highlighted: true },
+      { text: " world", highlighted: false },
+    ]);
+    assert.equal(
+      turkishSegments.map((s) => s.text).join(""),
+      turkishInput,
+    );
+    assert.deepEqual(
+      findParagraphMatches([{ index: 0, html: `<p>${turkishInput}</p>` }], "HELLO"),
+      [{ paragraphIndex: 0, start: 9, end: 14 }],
+    );
   });
 
   it("builds bookmark excerpts and detects horizontal swipes", () => {

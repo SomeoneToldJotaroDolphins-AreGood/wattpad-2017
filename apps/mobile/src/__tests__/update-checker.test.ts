@@ -140,6 +140,7 @@ describe("runUpdateCheck", () => {
   it("backs off on AO3 429/503 and skips remaining AO3 works when exhausted while finishing Wattpad works", async () => {
     const sleepCalls: number[] = [];
     const fetched: WorkId[] = [];
+    const progressCalls: Array<[number, number]> = [];
     let ao3FirstAttempts = 0;
 
     const summary = await runUpdateCheck(
@@ -188,6 +189,9 @@ describe("runUpdateCheck", () => {
         wattpadDelayMs: 200,
         rateLimitBackoffMs: 1000,
         maxRateLimitRetries: 1,
+        onProgress: (completed, total) => {
+          progressCalls.push([completed, total]);
+        },
       },
     );
 
@@ -197,7 +201,21 @@ describe("runUpdateCheck", () => {
     assert.equal(summary.failed, 2);
     assert.equal(summary.checked, 1);
     assert.equal(summary.newChapterCount, 1);
+    assert.deepEqual(progressCalls, [
+      [1, 3],
+      [2, 3],
+      [3, 3],
+    ]);
     // 2000ms Retry-After backoff for ao3:1, then 1200ms spacing before wp:3
     assert.deepEqual(sleepCalls, [2000, 1200]);
+  });
+
+  it("defaultSleep rejects immediately when signal is already aborted even for ms <= 0", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => defaultSleep(0, controller.signal),
+      /Download aborted/,
+    );
   });
 });

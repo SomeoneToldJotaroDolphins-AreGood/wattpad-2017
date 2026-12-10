@@ -41,6 +41,14 @@ function jsonResponse(body, status = 200) {
   });
 }
 
+async function safeCancelBody(response) {
+  try {
+    await response?.body?.cancel?.();
+  } catch {
+    // Ignore stream cancellation failures.
+  }
+}
+
 /**
  * Handles Wattpad fallback proxy requests with strict host allowlisting,
  * redirect validation, and stripping of any client credentials.
@@ -82,11 +90,15 @@ export async function handleWattpadProxyRequest(request, fetchFn = fetch) {
       Accept: acceptHeader,
     };
 
-    upstreamResponse = await fetchFn(currentUrl.toString(), {
-      method: request.method,
-      headers: upstreamHeaders,
-      redirect: "manual",
-    });
+    try {
+      upstreamResponse = await fetchFn(currentUrl.toString(), {
+        method: request.method,
+        headers: upstreamHeaders,
+        redirect: "manual",
+      });
+    } catch {
+      return jsonResponse({ error: "Upstream request failed" }, 502);
+    }
 
     if (
       upstreamResponse.status >= 300 &&
@@ -94,6 +106,7 @@ export async function handleWattpadProxyRequest(request, fetchFn = fetch) {
     ) {
       const location = upstreamResponse.headers.get("location");
       if (!location) break;
+      await safeCancelBody(upstreamResponse);
       if (hops === MAX_REDIRECTS) {
         return jsonResponse({ error: "Too many upstream redirects" }, 502);
       }

@@ -101,8 +101,64 @@ export function formatCompactCount(value: number): string {
   return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
+const MONTH_INDEX: Readonly<Record<string, number>> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function parseTimestampMs(isoOrEpoch: string | number): number {
+  if (typeof isoOrEpoch === "number") {
+    return Number.isFinite(isoOrEpoch) ? isoOrEpoch : Number.NaN;
+  }
+  const trimmed = isoOrEpoch.trim();
+  if (!trimmed) return Number.NaN;
+
+  // Support AO3 blurbs ("14 Oct 2024") and comments ("Tue 15 Oct 2024 03:42PM UTC") across V8 & Hermes.
+  const ao3Match =
+    /^(?:[A-Za-z]{3}\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?(?:\s*(?:UTC|GMT))?)?$/i.exec(
+      trimmed,
+    );
+  if (ao3Match) {
+    const day = Number.parseInt(ao3Match[1] ?? "", 10);
+    const month = MONTH_INDEX[(ao3Match[2] ?? "").toLowerCase()];
+    const year = Number.parseInt(ao3Match[3] ?? "", 10);
+    if (month !== undefined && Number.isFinite(day) && Number.isFinite(year)) {
+      let hour = ao3Match[4] ? Number.parseInt(ao3Match[4], 10) : 0;
+      const minute = ao3Match[5] ? Number.parseInt(ao3Match[5], 10) : 0;
+      const second = ao3Match[6] ? Number.parseInt(ao3Match[6], 10) : 0;
+      const ampm = ao3Match[7]?.toUpperCase();
+      if (ampm === "AM" && hour === 12) {
+        hour = 0;
+      } else if (ampm === "PM" && hour >= 1 && hour <= 11) {
+        hour += 12;
+      }
+      return Date.UTC(year, month, day, hour, minute, second);
+    }
+  }
+
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (ymdMatch) {
+    const year = Number.parseInt(ymdMatch[1] ?? "", 10);
+    const month = Number.parseInt(ymdMatch[2] ?? "", 10) - 1;
+    const day = Number.parseInt(ymdMatch[3] ?? "", 10);
+    return Date.UTC(year, month, day);
+  }
+
+  return Date.parse(trimmed);
+}
+
 export function formatRelativeTime(isoOrEpoch: string | number, nowMs = Date.now()): string {
-  const ts = typeof isoOrEpoch === "number" ? isoOrEpoch : Date.parse(isoOrEpoch);
+  const ts = parseTimestampMs(isoOrEpoch);
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 60) return "just now";

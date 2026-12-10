@@ -1,5 +1,18 @@
 import * as SecureStore from "expo-secure-store";
 import { create } from "zustand";
+import {
+  deleteAppSetting,
+  getAppSetting,
+  setAppSetting,
+} from "../db/schema";
+import {
+  readPreferenceWithMigration,
+  readSecret,
+  writePreference,
+  writeSecret,
+  type PreferenceDbAdapter,
+  type SecureAdapter,
+} from "./preferencePersistence";
 
 export type LibraryViewMode = "grid" | "list";
 export type LibrarySort = "lastRead" | "title" | "author" | "unread";
@@ -32,30 +45,18 @@ function parseStringArray(raw: string): string[] | null {
   }
 }
 
-async function safeGetSecure(key: string): Promise<string> {
-  try {
-    const available = await SecureStore.isAvailableAsync();
-    if (!available) return "";
-    return (await SecureStore.getItemAsync(key)) ?? "";
-  } catch {
-    return "";
-  }
-}
+const dbAdapter: PreferenceDbAdapter = {
+  get: getAppSetting,
+  set: setAppSetting,
+  delete: deleteAppSetting,
+};
 
-async function safeSetSecure(key: string, value: string): Promise<void> {
-  try {
-    const available = await SecureStore.isAvailableAsync();
-    if (!available) return;
-    const trimmed = value.trim();
-    if (!trimmed) {
-      await SecureStore.deleteItemAsync(key);
-    } else {
-      await SecureStore.setItemAsync(key, trimmed);
-    }
-  } catch {
-    // Graceful degradation on environments without native keychain
-  }
-}
+const secureAdapter: SecureAdapter = {
+  isAvailable: () => SecureStore.isAvailableAsync(),
+  get: (key) => SecureStore.getItemAsync(key),
+  set: (key, value) => SecureStore.setItemAsync(key, value),
+  delete: (key) => SecureStore.deleteItemAsync(key),
+};
 
 export interface ConfigState {
   ao3Cookie: string;
@@ -99,11 +100,23 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   hydrate: async () => {
     const [ao3Cookie, displayName, pinnedRaw, recentRaw, wattpadProxyUrl] =
       await Promise.all([
-        safeGetSecure(KEYS.ao3Cookie),
-        safeGetSecure(KEYS.displayName),
-        safeGetSecure(KEYS.pinnedFandoms),
-        safeGetSecure(KEYS.recentSearches),
-        safeGetSecure(KEYS.wattpadProxyUrl),
+        readSecret(KEYS.ao3Cookie, secureAdapter),
+        readPreferenceWithMigration(KEYS.displayName, dbAdapter, secureAdapter),
+        readPreferenceWithMigration(
+          KEYS.pinnedFandoms,
+          dbAdapter,
+          secureAdapter,
+        ),
+        readPreferenceWithMigration(
+          KEYS.recentSearches,
+          dbAdapter,
+          secureAdapter,
+        ),
+        readPreferenceWithMigration(
+          KEYS.wattpadProxyUrl,
+          dbAdapter,
+          secureAdapter,
+        ),
       ]);
 
     const parsedFandoms = parseStringArray(pinnedRaw);
@@ -122,7 +135,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
   setAo3Cookie: async (cookie: string) => {
     const clean = cookie.trim();
-    await safeSetSecure(KEYS.ao3Cookie, clean);
+    await writeSecret(KEYS.ao3Cookie, clean, secureAdapter);
     set((state) => ({
       ao3Cookie: clean,
       configVersion: state.configVersion + 1,
@@ -131,13 +144,22 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
   setDisplayName: async (name: string) => {
     const clean = name.trim() || "Reader";
-    await safeSetSecure(KEYS.displayName, clean);
     set({ displayName: clean });
+    try {
+      await writePreference(KEYS.displayName, clean, dbAdapter, secureAdapter);
+    } catch {
+      // Best-effort preference persistence.
+    }
   },
 
   setWattpadProxyUrl: async (url: string) => {
     const clean = url.trim();
-    await safeSetSecure(KEYS.wattpadProxyUrl, clean);
+    await writePreference(
+      KEYS.wattpadProxyUrl,
+      clean,
+      dbAdapter,
+      secureAdapter,
+    );
     set((state) => ({
       wattpadProxyUrl: clean,
       configVersion: state.configVersion + 1,
@@ -166,7 +188,16 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       return { pinnedFandoms: next };
     });
     if (next) {
-      await safeSetSecure(KEYS.pinnedFandoms, JSON.stringify(next));
+      try {
+        await writePreference(
+          KEYS.pinnedFandoms,
+          JSON.stringify(next),
+          dbAdapter,
+          secureAdapter,
+        );
+      } catch {
+        // Best-effort preference persistence.
+      }
     }
   },
 
@@ -176,7 +207,16 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       next = state.pinnedFandoms.filter((item) => item !== fandom);
       return { pinnedFandoms: next };
     });
-    await safeSetSecure(KEYS.pinnedFandoms, JSON.stringify(next));
+    try {
+      await writePreference(
+        KEYS.pinnedFandoms,
+        JSON.stringify(next),
+        dbAdapter,
+        secureAdapter,
+      );
+    } catch {
+      // Best-effort preference persistence.
+    }
   },
 
   addRecentSearch: async (query: string) => {
@@ -190,7 +230,16 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       next = [clean, ...filtered].slice(0, 8);
       return { recentSearches: next };
     });
-    await safeSetSecure(KEYS.recentSearches, JSON.stringify(next));
+    try {
+      await writePreference(
+        KEYS.recentSearches,
+        JSON.stringify(next),
+        dbAdapter,
+        secureAdapter,
+      );
+    } catch {
+      // Best-effort preference persistence.
+    }
   },
 
   removeRecentSearch: async (query: string) => {
@@ -199,12 +248,25 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       next = state.recentSearches.filter((item) => item !== query);
       return { recentSearches: next };
     });
-    await safeSetSecure(KEYS.recentSearches, JSON.stringify(next));
+    try {
+      await writePreference(
+        KEYS.recentSearches,
+        JSON.stringify(next),
+        dbAdapter,
+        secureAdapter,
+      );
+    } catch {
+      // Best-effort preference persistence.
+    }
   },
 
   clearRecentSearches: async () => {
     set({ recentSearches: [] });
-    await safeSetSecure(KEYS.recentSearches, "");
+    try {
+      await writePreference(KEYS.recentSearches, "", dbAdapter, secureAdapter);
+    } catch {
+      // Best-effort preference persistence.
+    }
   },
 
   setLibraryViewMode: (libraryViewMode) => set({ libraryViewMode }),

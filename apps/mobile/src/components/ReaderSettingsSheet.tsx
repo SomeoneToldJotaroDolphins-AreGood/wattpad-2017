@@ -547,12 +547,22 @@ function BrightnessSlider({
         onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
         onStartShouldSetResponder={() => true}
         onMoveShouldSetResponder={() => true}
+        onResponderTerminationRequest={() => false}
         onResponderGrant={(event) => applyTouch(event.nativeEvent.locationX)}
         onResponderMove={(event) => applyTouch(event.nativeEvent.locationX)}
       >
-        <View style={[styles.sliderRail, { backgroundColor: railColor }]} />
-        <View style={[styles.sliderFill, { width: `${fillPercent}%` }]} />
-        <View style={[styles.sliderThumb, { left: `${fillPercent}%` }]} />
+        <View
+          style={[styles.sliderRail, { backgroundColor: railColor }]}
+          pointerEvents="none"
+        />
+        <View
+          style={[styles.sliderFill, { width: `${fillPercent}%` }]}
+          pointerEvents="none"
+        />
+        <View
+          style={[styles.sliderThumb, { left: `${fillPercent}%` }]}
+          pointerEvents="none"
+        />
       </View>
       <Text style={[styles.brightnessLabel, { color: valueColor }]}>
         {useSystem ? "Auto" : `${Math.round(fillPercent)}%`}

@@ -56,7 +56,7 @@ jobs:
           cache: pnpm
 
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --prefer-offline
 
       - name: Build shared workspace package
         run: pnpm --filter @wattpad2017/shared build
@@ -197,9 +197,30 @@ jobs:
             trap 'rm -rf "$STAGE_DIR"' EXIT
             mkdir -p "$STAGE_DIR/Payload"
             cp -a "$APP_PATH" "$STAGE_DIR/Payload/"
-            (cd "$STAGE_DIR" && zip -qry "$OUT_PATH" Payload)
+            STAGED_APP="$STAGE_DIR/Payload/$(basename "$APP_PATH")"
+
+            find "$STAGED_APP" -name '_CodeSignature' -type d -exec rm -rf {} +
+            find "$STAGED_APP" \( -name 'embedded.mobileprovision' -o -name '.DS_Store' \) -delete
+            xattr -cr "$STAGED_APP" 2>/dev/null || true
+
+            MAIN_EXEC="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$STAGED_APP/Info.plist")"
+            chmod 0755 "$STAGED_APP/$MAIN_EXEC"
+            [ -x "$STAGED_APP/$MAIN_EXEC" ]
+
+            if [ -d "$STAGED_APP/Frameworks" ]; then
+              for fw in "$STAGED_APP/Frameworks"/*.framework; do
+                [ -d "$fw" ] || continue
+                FW_EXEC="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$fw/Info.plist" 2>/dev/null || basename "$fw" .framework)"
+                if [ -f "$fw/$FW_EXEC" ]; then
+                  chmod 0755 "$fw/$FW_EXEC"
+                  [ -x "$fw/$FW_EXEC" ]
+                fi
+              done
+            fi
+
+            (cd "$STAGE_DIR" && zip -qryX "$OUT_PATH" Payload)
           else
-            ditto -c -k --keepParent "$APP_PATH" "$OUT_PATH"
+            ditto -c -k --norsrc --keepParent "$APP_PATH" "$OUT_PATH"
           fi
 
           ls -lh "$OUT_PATH"
@@ -210,6 +231,7 @@ jobs:
           name: ${{ steps.meta.outputs.artifact_name }}
           path: dist-ios/${{ steps.meta.outputs.artifact_name }}
           retention-days: 30
+          compression-level: 0
           if-no-files-found: error
 
       - name: Publish GitHub Release

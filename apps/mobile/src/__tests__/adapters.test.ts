@@ -665,6 +665,43 @@ describe("WattpadAdapter", () => {
     assert.equal(abortUrls.length, 1);
     assert.equal(adapterAbort.isProxyFallbackActive(), false);
   });
+
+  it("falls back to proxy in getComments when direct Wattpad response is an HTML block page", async () => {
+    const requestedUrls: string[] = [];
+    const adapter = new WattpadAdapter({
+      fetchFn: async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith("https://wp-proxy.example.workers.dev/proxy?url=")) {
+          return new Response(
+            JSON.stringify({
+              comments: [
+                {
+                  id: "c1",
+                  body: "<p>Great chapter!</p>",
+                  user: { name: "Reader", username: "reader1" },
+                  createdAt: "2026-01-01T00:00:00Z",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("<html><body>Blocked by ISP</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      },
+      getProxyBaseUrl: () => "https://wp-proxy.example.workers.dev",
+      directTimeoutMs: 0,
+    });
+
+    const comments = await adapter.getComments("123", "456", "p1");
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0]?.body, "Great chapter!");
+    assert.equal(adapter.isProxyFallbackActive(), true);
+    assert.equal(requestedUrls.length, 2);
+  });
 });
 
 describe("Ao3Adapter (cheerio/slim)", () => {
@@ -869,6 +906,9 @@ describe("Ao3Adapter (cheerio/slim)", () => {
     const adapter = new Ao3Adapter({ rateLimiter: limiter });
     const work = await adapter.getWork("888");
     assert.deepEqual(work.author, { name: "alice, bob", id: "alice" });
+    assert.equal(work.chapters.length, 2);
+    assert.equal(work.chapters[0]?.index, 0);
+    assert.equal(work.chapters[1]?.index, 1);
 
     const chapter = await adapter.getChapter("888", "111");
     assert.equal(chapter.index, 0);

@@ -120,7 +120,7 @@ export default function SettingsScreen() {
             : "Wattpad fallback proxy URL cleared.",
       );
     } catch {
-      Alert.alert("Could not save", "Secure storage is unavailable.");
+      Alert.alert("Could not save", "Local storage is unavailable.");
     } finally {
       setBusy(null);
     }

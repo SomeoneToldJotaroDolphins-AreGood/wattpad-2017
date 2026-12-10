@@ -168,6 +168,11 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookmarks_work_id ON bookmarks(work_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
 `;
 
 interface WorkJoinedRow {
@@ -938,4 +943,27 @@ export async function importLibraryBackup(backup: LibraryBackup): Promise<{
     chapters: chapterCount,
     lists: backup.readingLists.length,
   };
+}
+
+export async function getAppSetting(key: string): Promise<string | null> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM app_settings WHERE key = ?",
+    [key],
+  );
+  return row ? row.value : null;
+}
+
+export async function setAppSetting(key: string, value: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync(
+    `INSERT INTO app_settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    [key, value],
+  );
+}
+
+export async function deleteAppSetting(key: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync("DELETE FROM app_settings WHERE key = ?", [key]);
 }

@@ -469,30 +469,44 @@ export function ReaderPagingStage({
         suppressNextTapRef.current = false;
         return;
       }
-      const x = event.nativeEvent.pageX - stageOffsetRef.current.x;
-      const y = event.nativeEvent.pageY - stageOffsetRef.current.y;
-      const action = resolvePagingTapAction({
-        x,
-        y,
-        width: stageSizeRef.current.width || 360,
-        height: stageSizeRef.current.height || 640,
-        chromeVisible: chromeVisibleRef.current,
-        edgeTapsEnabled: edgeTapsEnabledRef.current,
-      });
-      switch (action) {
-        case "dismissChrome":
-          onDismissChrome();
-          break;
-        case "toggleChrome":
-          onToggleChrome();
-          break;
-        case "prev":
-          triggerTurn("prev");
-          break;
-        case "next":
-          triggerTurn("next");
-          break;
+      const { pageX, pageY } = event.nativeEvent;
+      const dispatchTap = (offsetX: number, offsetY: number) => {
+        const x = pageX - offsetX;
+        const y = pageY - offsetY;
+        const action = resolvePagingTapAction({
+          x,
+          y,
+          width: stageSizeRef.current.width || 360,
+          height: stageSizeRef.current.height || 640,
+          chromeVisible: chromeVisibleRef.current,
+          edgeTapsEnabled: edgeTapsEnabledRef.current,
+        });
+        switch (action) {
+          case "dismissChrome":
+            onDismissChrome();
+            break;
+          case "toggleChrome":
+            onToggleChrome();
+            break;
+          case "prev":
+            triggerTurn("prev");
+            break;
+          case "next":
+            triggerTurn("next");
+            break;
+        }
+      };
+
+      if (stageRef.current?.measureInWindow) {
+        stageRef.current.measureInWindow((wx, wy) => {
+          if (Number.isFinite(wx) && Number.isFinite(wy)) {
+            stageOffsetRef.current = { x: wx, y: wy };
+          }
+          dispatchTap(stageOffsetRef.current.x, stageOffsetRef.current.y);
+        });
+        return;
       }
+      dispatchTap(stageOffsetRef.current.x, stageOffsetRef.current.y);
     },
     [onDismissChrome, onToggleChrome, triggerTurn],
   );
@@ -803,6 +817,8 @@ export function ReaderPagingStage({
             <ScrollView
               style={styles.pageInner}
               contentContainerStyle={styles.pageInnerContent}
+              bounces={false}
+              alwaysBounceVertical={false}
               showsVerticalScrollIndicator={false}
             >
               <Pressable style={styles.pagePressInner} onPress={handleTap}>

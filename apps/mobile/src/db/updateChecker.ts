@@ -157,6 +157,7 @@ export async function runUpdateCheck(
 
     if (ao3RateLimitTripped && target.source === "ao3") {
       summary.failed += 1;
+      options.onProgress?.(summary.checked + summary.failed, summary.total, "");
       continue;
     }
 
@@ -239,14 +240,18 @@ export async function runUpdateCheck(
           summary.worksWithUpdates += 1;
           summary.newChapterCount += newChapters.length;
         }
-        options.onProgress?.(summary.checked, summary.total, latest.title);
+        options.onProgress?.(
+          summary.checked + summary.failed,
+          summary.total,
+          latest.title,
+        );
       } catch {
         summary.failed += 1;
-        options.onProgress?.(summary.checked, summary.total, "");
+        options.onProgress?.(summary.checked + summary.failed, summary.total, "");
       }
     } else {
       summary.failed += 1;
-      options.onProgress?.(summary.checked, summary.total, "");
+      options.onProgress?.(summary.checked + summary.failed, summary.total, "");
     }
   }
   return summary;

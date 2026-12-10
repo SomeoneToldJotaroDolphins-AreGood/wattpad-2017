@@ -184,6 +184,7 @@ export function ReadingListModal({
             data={lists}
             keyExtractor={(item) => item.id}
             style={styles.list}
+            keyboardShouldPersistTaps="handled"
             ListEmptyComponent={
               <Text style={styles.emptyText}>
                 No reading lists yet. Create one above to organize this story.

@@ -281,8 +281,23 @@ export default function HomeScreen() {
 
   const handleOpenContinueItem = (item: StoryCarouselItem) => {
     const match = continueRecords.find((r) => r.work.id === item.work.id);
-    const chapterId =
-      match?.progress?.chapterId ?? item.work.chapters[0]?.id ?? null;
+    const savedId = match?.progress?.chapterId;
+    const hasValidSavedId =
+      Boolean(savedId) &&
+      savedId !== "completed" &&
+      (item.work.chapters.length === 0 ||
+        item.work.chapters.some((ch) => ch.id === savedId));
+    let chapterId: string | null = hasValidSavedId ? savedId! : null;
+    if (!chapterId && match?.progress && item.work.chapters.length > 0) {
+      const fallbackIdx = Math.max(
+        0,
+        Math.min(match.progress.chapterIndex, item.work.chapters.length - 1),
+      );
+      chapterId = item.work.chapters[fallbackIdx]?.id ?? null;
+    }
+    if (!chapterId) {
+      chapterId = item.work.chapters[0]?.id ?? null;
+    }
 
     if (chapterId) {
       router.push({
@@ -312,7 +327,11 @@ export default function HomeScreen() {
     event: NativeSyntheticEvent<NativeScrollEvent>,
   ) => {
     const offsetX = event.nativeEvent.contentOffset.x;
-    const idx = Math.round(offsetX / Math.max(1, windowWidth));
+    const rawIdx = Math.round(offsetX / Math.max(1, windowWidth));
+    const idx = Math.max(
+      0,
+      Math.min(Math.max(0, wattpadFeatured.length - 1), rawIdx),
+    );
     if (idx !== wpFeaturedIndex) setWpFeaturedIndex(idx);
   };
 
@@ -320,7 +339,11 @@ export default function HomeScreen() {
     event: NativeSyntheticEvent<NativeScrollEvent>,
   ) => {
     const offsetX = event.nativeEvent.contentOffset.x;
-    const idx = Math.round(offsetX / Math.max(1, windowWidth));
+    const rawIdx = Math.round(offsetX / Math.max(1, windowWidth));
+    const idx = Math.max(
+      0,
+      Math.min(Math.max(0, ao3Featured.length - 1), rawIdx),
+    );
     if (idx !== ao3SpotlightIndex) setAo3SpotlightIndex(idx);
   };
 

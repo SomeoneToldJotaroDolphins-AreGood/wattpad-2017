@@ -1310,6 +1310,8 @@ export default function SearchScreen() {
           renderItem={renderResultRow}
           ItemSeparatorComponent={SearchItemSeparator}
           contentContainerStyle={styles.resultsList}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.4}
           ListEmptyComponent={

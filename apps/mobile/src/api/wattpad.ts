@@ -790,21 +790,7 @@ export class WattpadAdapter {
       : `https://www.wattpad.com/api/v3/story_parts/${encodeURIComponent(chapterId)}/comments?limit=30`;
 
     try {
-      const { response } = await this.fetchWattpad(
-        url,
-        {
-          "User-Agent": WATTPAD_USER_AGENT,
-          Accept: "application/json",
-        },
-        signal,
-      );
-
-      if (!response.ok) {
-        await safeCancelBody(response);
-        return [];
-      }
-
-      const data = (await response.json()) as { comments?: unknown };
+      const data = await this.fetchJson<{ comments?: unknown }>(url, signal);
       const rawComments = Array.isArray(data.comments)
         ? (data.comments as RawWattpadComment[])
         : [];

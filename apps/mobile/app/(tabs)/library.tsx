@@ -155,6 +155,7 @@ export default function LibraryScreen() {
     useState<DownloadWorkProgress | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
   const modalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingMenuActionRef = useRef<(() => void) | null>(null);
   const lastNavKeyRef = useRef<string>("");
 
   useEffect(() => {
@@ -180,8 +181,37 @@ export default function LibraryScreen() {
     return () => {
       downloadAbortRef.current?.abort();
       if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
+      pendingMenuActionRef.current = null;
     };
   }, []);
+
+  const flushPendingMenuAction = useCallback(() => {
+    if (modalTimerRef.current) {
+      clearTimeout(modalTimerRef.current);
+      modalTimerRef.current = null;
+    }
+    const action = pendingMenuActionRef.current;
+    pendingMenuActionRef.current = null;
+    action?.();
+  }, []);
+
+  const closeMenuAndRun = useCallback(
+    (action: () => void) => {
+      if (modalTimerRef.current) {
+        clearTimeout(modalTimerRef.current);
+        modalTimerRef.current = null;
+      }
+      if (Platform.OS === "ios") {
+        pendingMenuActionRef.current = action;
+        setMenuTarget(null);
+        modalTimerRef.current = setTimeout(flushPendingMenuAction, 450);
+        return;
+      }
+      setMenuTarget(null);
+      action();
+    },
+    [flushPendingMenuAction],
+  );
 
   const loadLibrary = useCallback(async () => {
     try {
@@ -268,28 +298,29 @@ export default function LibraryScreen() {
   };
 
   const handleRemove = (record: LibraryWorkRecord) => {
-    setMenuTarget(null);
-    Alert.alert(
-      "Remove from Library",
-      `Remove "${record.work.title}" and its downloaded chapters?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Remove",
-          style: "destructive",
-          onPress: () => {
-            void removeWorkFromLibrary(record.work.id)
-              .then(() => {
-                deleteLocalCoverFile(record.localCoverUri);
-                return loadLibrary();
-              })
-              .catch(() => {
-                Alert.alert("Library Error", "Could not remove story.");
-              });
+    closeMenuAndRun(() => {
+      Alert.alert(
+        "Remove from Library",
+        `Remove "${record.work.title}" and its downloaded chapters?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Remove",
+            style: "destructive",
+            onPress: () => {
+              void removeWorkFromLibrary(record.work.id)
+                .then(() => {
+                  deleteLocalCoverFile(record.localCoverUri);
+                  return loadLibrary();
+                })
+                .catch(() => {
+                  Alert.alert("Library Error", "Could not remove story.");
+                });
+            },
           },
-        },
-      ],
-    );
+        ],
+      );
+    });
   };
 
   const handleCreateList = async () => {
@@ -849,6 +880,8 @@ export default function LibraryScreen() {
           keyExtractor={(item) => item.work.id}
           numColumns={viewMode === "grid" ? 3 : 1}
           renderItem={viewMode === "grid" ? renderGridItem : renderListItem}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           style={
             viewMode === "grid" ? styles.gridCanvas : styles.listCanvas
           }
@@ -899,6 +932,7 @@ export default function LibraryScreen() {
         transparent
         animationType="fade"
         onRequestClose={() => setMenuTarget(null)}
+        onDismiss={flushPendingMenuAction}
       >
         <Pressable
           style={styles.modalScrim}
@@ -938,7 +972,10 @@ export default function LibraryScreen() {
               <View style={styles.hairline} />
 
               <Pressable
-                onPress={() => void handleDownloadOffline(menuTarget)}
+                onPress={() => {
+                  const target = menuTarget;
+                  closeMenuAndRun(() => void handleDownloadOffline(target));
+                }}
                 style={({ pressed }) => [
                   styles.actionRow,
                   pressed && styles.actionRowPressed,
@@ -951,13 +988,7 @@ export default function LibraryScreen() {
               <Pressable
                 onPress={() => {
                   const target = menuTarget;
-                  setMenuTarget(null);
-                  if (modalTimerRef.current) clearTimeout(modalTimerRef.current);
-                  // Defer second Modal so iOS UIKit finishes dismissing the action sheet first.
-                  modalTimerRef.current = setTimeout(
-                    () => setListModalWork(target.work),
-                    180,
-                  );
+                  closeMenuAndRun(() => setListModalWork(target.work));
                 }}
                 style={({ pressed }) => [
                   styles.actionRow,

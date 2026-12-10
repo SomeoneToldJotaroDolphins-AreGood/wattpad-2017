@@ -295,11 +295,12 @@ export class Ao3Adapter {
     const summary = stripHtmlToText(summaryHtml);
 
     const chapters: ChapterStub[] = [];
-    $("select#selected_id option").each((index, el) => {
+    $("select#selected_id option").each((_, el) => {
       const id = ($(el).attr("value") ?? "").trim();
-      const chTitle = $(el).text().trim() || `Chapter ${index + 1}`;
       if (id) {
-        chapters.push({ id, title: chTitle, index });
+        const chIdx = chapters.length;
+        const chTitle = $(el).text().trim() || `Chapter ${chIdx + 1}`;
+        chapters.push({ id, title: chTitle, index: chIdx });
       }
     });
 
