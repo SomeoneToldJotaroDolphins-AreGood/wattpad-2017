@@ -493,18 +493,27 @@ describe("WattpadAdapter", () => {
     });
 
     const relUrl = requestedUrls[0] ?? "";
+    assert.ok(relUrl.startsWith("https://api.wattpad.com/v4/search/stories?"));
     assert.ok(!relUrl.includes("filter=hot"));
+    assert.ok(relUrl.includes("filter=complete"));
     assert.ok(relUrl.includes("tag=fantasy"));
     assert.ok(relUrl.includes("completed=1"));
     assert.ok(relUrl.includes("free=1"));
-    assert.ok(relUrl.includes("mature=0"));
+    assert.ok(relUrl.includes("mature=false"));
     assert.ok(relUrl.includes("language=1"));
     assert.deepEqual(
       relResult.items.map((w) => w.id),
       ["wp:1"],
     );
 
+    const discoverStart = requestedUrls.length;
     const discover = await adapter.discover();
+    const discoverUrls = requestedUrls.slice(discoverStart);
+    assert.ok(discoverUrls.length > 0);
+    for (const u of discoverUrls) {
+      assert.ok(u.startsWith("https://api.wattpad.com/v4/stories?"));
+      assert.ok(u.includes("mature=1"));
+    }
     const hotShelf = discover.shelves.find((s) => s.id === "wp-hot");
     const newShelf = discover.shelves.find((s) => s.id === "wp-new");
     assert.ok(hotShelf);
@@ -513,6 +522,129 @@ describe("WattpadAdapter", () => {
       newShelf.items.map((w) => w.id),
       ["wp:2"],
     );
+  });
+
+  it("keyword search uses multi-language /v4/search/stories with mature=true and resolves language ids", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          stories: [
+            {
+              id: "5",
+              title: "Kayıp Yıldız",
+              mature: true,
+              language: { id: 23 },
+              user: { name: "yazar" },
+            },
+          ],
+          nexturl: "https://api.wattpad.com/v4/search/stories?offset=20",
+        }),
+        { status: 200 },
+      );
+    };
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const result = await adapter.search({ source: "wattpad", q: "yıldız" });
+
+    const url = requestedUrls[0] ?? "";
+    assert.ok(url.startsWith("https://api.wattpad.com/v4/search/stories?"));
+    assert.ok(url.includes("mature=true"));
+    assert.ok(!url.includes("language="));
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0]?.language, "Türkçe");
+    assert.equal(result.items[0]?.rating, "Mature");
+    assert.equal(result.hasMore, true);
+  });
+
+  it("maps Wattpad language filters to correct ids (Turkish is 23)", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify({ stories: [] }), { status: 200 });
+    };
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+
+    const cases: Array<[string, string]> = [
+      ["tr", "23"],
+      ["Turkish", "23"],
+      ["Türkçe", "23"],
+      ["id", "20"],
+      ["ru", "7"],
+      ["ar", "16"],
+      ["uk", "46"],
+    ];
+    for (const [lang, expected] of cases) {
+      requestedUrls.length = 0;
+      await adapter.search({
+        source: "wattpad",
+        q: "x",
+        wattpad: { language: lang },
+      });
+      const url = new URL(requestedUrls[0] ?? "");
+      assert.equal(url.searchParams.get("language"), expected, lang);
+    }
+  });
+
+  it("mature 'only' requests mature stories and filters out non-mature ones", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          stories: [
+            { id: "1", title: "Safe", mature: false, user: { name: "a" } },
+            { id: "2", title: "Spicy", mature: true, user: { name: "b" } },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+
+    const keyword = await adapter.search({
+      source: "wattpad",
+      q: "love",
+      wattpad: { mature: "only" },
+    });
+    assert.ok((requestedUrls[0] ?? "").includes("mature=true"));
+    assert.deepEqual(keyword.items.map((w) => w.id), ["wp:2"]);
+
+    const browse = await adapter.search({
+      source: "wattpad",
+      sort: "hot",
+      wattpad: { mature: "only" },
+    });
+    assert.ok((requestedUrls[1] ?? "").startsWith("https://api.wattpad.com/v4/stories?"));
+    assert.ok((requestedUrls[1] ?? "").includes("mature=1"));
+    assert.deepEqual(browse.items.map((w) => w.id), ["wp:2"]);
+  });
+
+  it("falls back to /v4/search/stories for empty tag-only browse without a language", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith("https://api.wattpad.com/v4/stories?")) {
+        return new Response(JSON.stringify({ stories: [] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          stories: [{ id: "9", title: "Aşk", user: { name: "c" } }],
+        }),
+        { status: 200 },
+      );
+    };
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const result = await adapter.search({ source: "wattpad", tag: "aşk" });
+
+    assert.equal(requestedUrls.length, 2);
+    const fallback = new URL(requestedUrls[1] ?? "");
+    assert.equal(fallback.pathname, "/v4/search/stories");
+    assert.equal(fallback.searchParams.get("query"), "#aşk");
+    assert.equal(fallback.searchParams.get("mature"), "true");
+    assert.deepEqual(result.items.map((w) => w.id), ["wp:9"]);
   });
 
   it("falls back to proxy on Android TLS CertPathValidatorException and sticks for session", async () => {

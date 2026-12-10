@@ -593,7 +593,10 @@ describe("Phase 4 dual-source search -> detail -> offline flow (on-device Direct
         seenCookies.push(headers.get("cookie"));
 
         const url = new URL(urlStr);
-        if (url.hostname === "api.wattpad.com" && url.pathname === "/v4/stories") {
+        if (
+          url.hostname === "api.wattpad.com" &&
+          (url.pathname === "/v4/stories" || url.pathname === "/v4/search/stories")
+        ) {
           return new Response(
             JSON.stringify({ stories: [rawWpStory], total: 1 }),
             { status: 200, headers: { "content-type": "application/json" } },

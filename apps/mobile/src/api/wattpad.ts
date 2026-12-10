@@ -33,7 +33,7 @@ const STORY_FIELDS = [
   "voteCount",
   "readCount",
   "commentCount",
-  "language(name)",
+  "language(id,name)",
   "user(name,username,avatar)",
   "description",
   "cover",
@@ -52,22 +52,102 @@ const STORY_FIELDS = [
 const MAX_STORYTEXT_PAGES = 50;
 const DEFAULT_DIRECT_TIMEOUT_MS = 8000;
 
+const WATTPAD_LANGUAGE_NAMES_BY_ID: Readonly<Record<string, string>> = {
+  "1": "English",
+  "2": "Français",
+  "3": "Italiano",
+  "4": "Deutsch",
+  "5": "Español",
+  "6": "Português",
+  "7": "Русский",
+  "13": "Nederlands",
+  "14": "Polski",
+  "15": "Română",
+  "16": "العربية",
+  "17": "עברית",
+  "18": "Filipino",
+  "19": "Tiếng Việt",
+  "20": "Bahasa Indonesia",
+  "21": "हिन्दी",
+  "22": "Bahasa Melayu",
+  "23": "Türkçe",
+  "24": "Česky",
+  "46": "Українська",
+};
+
 const WATTPAD_LANGUAGE_IDS: Readonly<Record<string, string>> = {
   en: "1",
   english: "1",
   fr: "2",
   french: "2",
+  "français": "2",
   it: "3",
   italian: "3",
+  italiano: "3",
   de: "4",
   german: "4",
+  deutsch: "4",
   es: "5",
   spanish: "5",
+  "español": "5",
   pt: "6",
   portuguese: "6",
-  tr: "9",
-  turkish: "9",
+  "português": "6",
+  ru: "7",
+  russian: "7",
+  "русский": "7",
+  nl: "13",
+  dutch: "13",
+  nederlands: "13",
+  pl: "14",
+  polish: "14",
+  polski: "14",
+  ro: "15",
+  romanian: "15",
+  "română": "15",
+  ar: "16",
+  arabic: "16",
+  "العربية": "16",
+  he: "17",
+  hebrew: "17",
+  "עברית": "17",
+  tl: "18",
+  fil: "18",
+  filipino: "18",
+  tagalog: "18",
+  vi: "19",
+  vietnamese: "19",
+  "tiếng việt": "19",
+  id: "20",
+  indonesian: "20",
+  "bahasa indonesia": "20",
+  hi: "21",
+  hindi: "21",
+  "हिन्दी": "21",
+  ms: "22",
+  malay: "22",
+  "bahasa melayu": "22",
+  tr: "23",
+  turkish: "23",
+  "türkçe": "23",
+  cs: "24",
+  czech: "24",
+  "česky": "24",
+  uk: "46",
+  ukrainian: "46",
+  "українська": "46",
 };
+
+function resolveWattpadLanguageId(raw: string): string | undefined {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return undefined;
+  const mapped = WATTPAD_LANGUAGE_IDS[clean];
+  if (mapped) return mapped;
+  if (/^\d+$/.test(clean) && Number(clean) > 0) {
+    return clean;
+  }
+  return undefined;
+}
 
 interface RawWattpadUser {
   name?: unknown;
@@ -114,6 +194,7 @@ interface RawWattpadStory {
 interface RawWattpadSearchResponse {
   stories?: unknown;
   nextUrl?: unknown;
+  nexturl?: unknown;
   total?: unknown;
 }
 
@@ -155,10 +236,23 @@ function asStringArray(value: unknown): string[] {
 }
 
 function extractLanguage(value: unknown): string {
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (value && typeof value === "object" && "name" in value) {
-    const name = asString((value as { name?: unknown }).name).trim();
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed) {
+      return WATTPAD_LANGUAGE_NAMES_BY_ID[trimmed] ?? trimmed;
+    }
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return WATTPAD_LANGUAGE_NAMES_BY_ID[String(value)] ?? "English";
+  }
+  if (value && typeof value === "object") {
+    const record = value as { name?: unknown; id?: unknown };
+    const name = asString(record.name).trim();
     if (name) return name;
+    const id = asString(record.id).trim();
+    if (id) {
+      return WATTPAD_LANGUAGE_NAMES_BY_ID[id] ?? "English";
+    }
   }
   return "English";
 }
@@ -621,25 +715,71 @@ export class WattpadAdapter {
     };
   }
 
-  async search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> {
-    const limit = Math.min(Math.max(query.limit ?? 20, 1), 40);
-    const page = Math.max(query.page ?? 1, 1);
-    const offset = (page - 1) * limit;
+  private async runStoryQuery(
+    endpointPath: "/v4/search/stories" | "/v4/stories",
+    params: URLSearchParams,
+    query: SearchQuery,
+    page: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<SearchResult> {
+    const url = `https://api.wattpad.com${endpointPath}?${params.toString()}`;
+    const data = await this.fetchJson<RawWattpadSearchResponse>(url, signal);
+    const rawStories = Array.isArray(data.stories)
+      ? (data.stories as RawWattpadStory[])
+      : [];
 
+    const items = rawStories
+      .map((story) => normalizeWork(story))
+      .filter((work): work is UnifiedWork => work !== null)
+      .filter((work) => {
+        if (query.wattpad?.freeOnly && work.isLocked) return false;
+        if (query.wattpad?.mature === "exclude" && work.rating === "Mature") {
+          return false;
+        }
+        if (query.wattpad?.mature === "only" && work.rating !== "Mature") {
+          return false;
+        }
+        if (query.wattpad?.completedOnly && work.status === "ongoing") {
+          return false;
+        }
+        return true;
+      });
+
+    const hasMore =
+      Boolean(asString(data.nextUrl || data.nexturl)) ||
+      rawStories.length >= limit;
+    const total = asNumber(data.total, 0);
+
+    return {
+      items,
+      page,
+      hasMore,
+      ...(total > 0 ? { total } : {}),
+    };
+  }
+
+  private buildSearchParams(
+    query: SearchQuery,
+    opts: {
+      limit: number;
+      offset: number;
+      trimmedQuery: string;
+      cleanTag: string;
+      isKeywordSearch: boolean;
+    },
+  ): URLSearchParams {
     const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
+      limit: String(opts.limit),
+      offset: String(opts.offset),
       fields: `stories(${STORY_FIELDS}),nextUrl,total`,
     });
 
-    const trimmedQuery = query.q?.trim() ?? "";
-    const cleanTag = query.tag?.trim().replace(/^#+/, "") ?? "";
-
-    if (trimmedQuery) {
-      params.set("query", trimmedQuery);
+    if (opts.trimmedQuery) {
+      params.set("query", opts.trimmedQuery);
     }
-    if (cleanTag) {
-      params.set("tag", cleanTag);
+    if (opts.cleanTag) {
+      params.set("tag", opts.cleanTag);
     }
 
     switch (query.sort) {
@@ -666,7 +806,7 @@ export class WattpadAdapter {
       default:
         // Only default to "hot" when browsing without a keyword query so
         // keyword relevance searches return actual relevance-ranked matches.
-        if (!trimmedQuery && !query.wattpad?.completedOnly) {
+        if (!opts.trimmedQuery && !query.wattpad?.completedOnly) {
           params.set("filter", "hot");
         }
         break;
@@ -674,52 +814,86 @@ export class WattpadAdapter {
 
     if (query.wattpad?.completedOnly) {
       params.set("completed", "1");
-      if (!params.has("filter") && !trimmedQuery) {
+      if (!params.has("filter")) {
         params.set("filter", "complete");
       }
     }
     if (query.wattpad?.freeOnly) {
       params.set("free", "1");
     }
-    if (query.wattpad?.mature === "exclude") {
-      params.set("mature", "0");
-    } else if (query.wattpad?.mature === "only") {
-      params.set("mature", "1");
+
+    if (opts.isKeywordSearch) {
+      params.set(
+        "mature",
+        query.wattpad?.mature === "exclude" ? "false" : "true",
+      );
+    } else {
+      params.set("mature", query.wattpad?.mature === "exclude" ? "0" : "1");
     }
+
     if (query.wattpad?.language) {
-      const langId =
-        WATTPAD_LANGUAGE_IDS[query.wattpad.language.trim().toLowerCase()];
+      const langId = resolveWattpadLanguageId(query.wattpad.language);
       if (langId) {
         params.set("language", langId);
       }
     }
 
-    const url = `https://api.wattpad.com/v4/stories?${params.toString()}`;
-    const data = await this.fetchJson<RawWattpadSearchResponse>(url, signal);
-    const rawStories = Array.isArray(data.stories)
-      ? (data.stories as RawWattpadStory[])
-      : [];
+    return params;
+  }
 
-    const items = rawStories
-      .map((story) => normalizeWork(story))
-      .filter((work): work is UnifiedWork => work !== null)
-      .filter((work) => {
-        if (query.wattpad?.freeOnly && work.isLocked) return false;
-        if (query.wattpad?.mature === "exclude" && work.rating === "Mature") {
-          return false;
-        }
-        return true;
-      });
+  async search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> {
+    const limit = Math.min(Math.max(query.limit ?? 20, 1), 40);
+    const page = Math.max(query.page ?? 1, 1);
+    const offset = (page - 1) * limit;
 
-    const hasMore = Boolean(asString(data.nextUrl)) || rawStories.length >= limit;
-    const total = asNumber(data.total, 0);
+    const trimmedQuery = query.q?.trim() ?? "";
+    const cleanTag = query.tag?.trim().replace(/^#+/, "") ?? "";
+    const isKeywordSearch = Boolean(trimmedQuery);
 
-    return {
-      items,
+    const params = this.buildSearchParams(query, {
+      limit,
+      offset,
+      trimmedQuery,
+      cleanTag,
+      isKeywordSearch,
+    });
+
+    const primary = await this.runStoryQuery(
+      isKeywordSearch ? "/v4/search/stories" : "/v4/stories",
+      params,
+      query,
       page,
-      hasMore,
-      ...(total > 0 ? { total } : {}),
-    };
+      limit,
+      signal,
+    );
+
+    // /v4/stories defaults to English when no language is passed, so retry
+    // empty tag-only page-1 searches against multi-language /v4/search/stories.
+    if (
+      !trimmedQuery &&
+      cleanTag &&
+      !query.wattpad?.language &&
+      page === 1 &&
+      primary.items.length === 0
+    ) {
+      const fallbackParams = this.buildSearchParams(query, {
+        limit,
+        offset,
+        trimmedQuery: `#${cleanTag}`,
+        cleanTag,
+        isKeywordSearch: true,
+      });
+      return this.runStoryQuery(
+        "/v4/search/stories",
+        fallbackParams,
+        query,
+        page,
+        limit,
+        signal,
+      );
+    }
+
+    return primary;
   }
 
   async discover(signal?: AbortSignal): Promise<DiscoverResponse> {

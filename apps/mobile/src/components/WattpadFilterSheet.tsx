@@ -43,12 +43,25 @@ const MATURE_OPTIONS: Array<{
 const LANGUAGE_OPTIONS: Array<{ value: string | undefined; label: string }> = [
   { value: undefined, label: "Any" },
   { value: "en", label: "English" },
+  { value: "tr", label: "Türkçe" },
   { value: "es", label: "Español" },
   { value: "fr", label: "Français" },
   { value: "de", label: "Deutsch" },
   { value: "pt", label: "Português" },
   { value: "it", label: "Italiano" },
-  { value: "tr", label: "Türkçe" },
+  { value: "ru", label: "Русский" },
+  { value: "id", label: "Bahasa Indonesia" },
+  { value: "tl", label: "Filipino" },
+  { value: "pl", label: "Polski" },
+  { value: "ar", label: "العربية" },
+  { value: "vi", label: "Tiếng Việt" },
+  { value: "uk", label: "Українська" },
+  { value: "nl", label: "Nederlands" },
+  { value: "ro", label: "Română" },
+  { value: "cs", label: "Česky" },
+  { value: "hi", label: "हिन्दी" },
+  { value: "ms", label: "Bahasa Melayu" },
+  { value: "he", label: "עברית" },
 ];
 
 /**
