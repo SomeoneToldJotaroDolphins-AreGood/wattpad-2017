@@ -178,7 +178,7 @@ describe("DirectClient media URLs & AO3 cookie isolation", () => {
     assert.ok(seenRequests[0]?.url.includes("wattpad.com"));
     assert.equal(seenRequests[0]?.cookie, null);
     assert.ok(seenRequests[1]?.url.includes("archiveofourown.org"));
-    assert.equal(seenRequests[1]?.cookie, "_otwarchive_session=abc");
+    assert.equal(seenRequests[1]?.cookie, "_otwarchive_session=abc; view_adult=true");
   });
 
   it("aggregates and interleaves dual-source discover and search with partial-failure warnings", async () => {
@@ -459,6 +459,38 @@ describe("downloadWorkOfflineWithDeps", () => {
       "start:C",
       "end:C",
     ]);
+  });
+
+  it("does not save locked chapters and counts them as failed", async () => {
+    let savedCount = 0;
+    const singleChapterWork: UnifiedWork = {
+      ...sampleAo3Work,
+      chapters: [{ id: "c1", title: "Ch 1", index: 0 }],
+    };
+
+    const result = await downloadWorkOfflineWithDeps(singleChapterWork, {
+      upsertWork: async () => {},
+      getDownloadedChapterIds: async () => [],
+      fetchChapter: async () => ({
+        id: "c1",
+        workId: singleChapterWork.id,
+        source: "ao3",
+        title: "Locked AO3 Chapter",
+        index: 0,
+        paragraphs: [],
+        isLocked: true,
+      }),
+      saveChapter: async () => {
+        savedCount += 1;
+      },
+      downloadCover: async () => null,
+      setWorkLocalCoverUri: async () => {},
+      sleep: async () => {},
+    });
+
+    assert.equal(savedCount, 0);
+    assert.equal(result.downloaded, 0);
+    assert.equal(result.failed, 1);
   });
 });
 
@@ -915,7 +947,7 @@ describe("Wattpad fallback proxy & DirectClient media routing", () => {
     assert.ok(proxyReq);
     assert.equal(proxyReq.cookie, null);
     assert.ok(ao3Req);
-    assert.equal(ao3Req.cookie, "_otwarchive_session=secret_cookie");
+    assert.equal(ao3Req.cookie, "_otwarchive_session=secret_cookie; view_adult=true");
   });
 
   it("validates Cloudflare Worker /health, allowlisted Wattpad hosts, redirect safety, and header stripping", async () => {

@@ -722,7 +722,7 @@ describe("Ao3Adapter (cheerio/slim)", () => {
     const adapter = new Ao3Adapter({ rateLimiter: limiter });
     const work = await adapter.getWork("555", "_otwarchive_session=secret123");
 
-    assert.equal(seenCookie, "_otwarchive_session=secret123");
+    assert.equal(seenCookie, "_otwarchive_session=secret123; view_adult=true");
     assert.equal(seenCredentials, "omit");
     assert.equal(work.id, "ao3:555");
     assert.equal(work.coverUrl, null);
@@ -1001,5 +1001,209 @@ describe("Ao3Adapter (cheerio/slim)", () => {
       ),
     );
     assert.equal(fallback.items.length, 1);
+  });
+
+  it("sends view_adult=true cookie on work/chapter/comment fetches and follows same-origin adult interstitials", async () => {
+    const requestedUrls: string[] = [];
+    const seenCookies: Array<string | null> = [];
+    const adultInterstitialHtml = `
+      <html><body>
+        <div id="main">
+          <h2 class="landmark heading">Adult Content Warning</h2>
+          <p class="caution notice">This work could have adult content.</p>
+          <ul class="actions">
+            <li><a href="/works/555/chapters/111?view_adult=true">Yes, Continue</a></li>
+            <li><a href="https://evil.example/steal?view_adult=true">External</a></li>
+          </ul>
+          <ol class="work index group">
+            <li class="work blurb group" id="work_555">
+              <div class="header module"><h4 class="heading"><a href="/works/555">Ignored Blurb</a></h4></div>
+            </li>
+          </ol>
+        </div>
+      </body></html>
+    `;
+    const workWithCommentsHtml = `
+      ${AO3_WORK_HTML}
+      <ol class="thread">
+        <li class="comment" id="comment_99">
+          <h4 class="heading byline"><a href="/users/reader99">reader99</a></h4>
+          <blockquote class="userstuff"><p>Great adult chapter!</p></blockquote>
+          <span class="posted datetime">2025-11-20</span>
+        </li>
+      </ol>
+    `;
+
+    let callCount = 0;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (input, init) => {
+        callCount += 1;
+        const url = String(input);
+        requestedUrls.push(url);
+        seenCookies.push(new Headers(init?.headers).get("cookie"));
+        // Odd calls simulate AO3 returning the adult interstitial (e.g. post-redirect);
+        // even calls are the followed proceed URL returning the full page.
+        if (callCount % 2 === 1) {
+          return new Response(adultInterstitialHtml, { status: 200 });
+        }
+        return new Response(workWithCommentsHtml, { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const work = await adapter.getWork("555");
+    assert.equal(work.title, "A Study in Amber");
+    assert.equal(work.chapters.length, 2);
+
+    const chapter = await adapter.getChapter("555", "111");
+    assert.equal(chapter.title, "Chapter 1: Fog on Baker Street");
+    assert.equal(chapter.paragraphs.length, 2);
+
+    const comments = await adapter.getComments("555", "111");
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0]?.body, "Great adult chapter!");
+
+    assert.ok(seenCookies.every((c) => c === "view_adult=true"));
+    assert.ok(
+      requestedUrls.includes(
+        "https://archiveofourown.org/works/555/chapters/111?view_adult=true&show_comments=true",
+      ),
+    );
+
+    // Cross-origin proceed links must never be followed.
+    const externalLimiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.includes("evil.example")) {
+          throw new Error("Should not request cross-origin URL");
+        }
+        return new Response(
+          `<html><body><div id="main"><p class="caution notice">Adult content</p><ul class="actions"><li><a href="https://evil.example/works/555?view_adult=true">Yes, Continue</a></li></ul></div></body></html>`,
+          { status: 200 },
+        );
+      },
+      sleepFn: async () => undefined,
+    });
+    const externalAdapter = new Ao3Adapter({ rateLimiter: externalLimiter });
+    await assert.rejects(
+      () => externalAdapter.getWork("555"),
+      (err: unknown) => err instanceof UpstreamError,
+    );
+  });
+
+  it("detects real AO3 restricted login pages, ignores header #small_login on normal works, and handles unrevealed/error pages", async () => {
+    const restrictedLoginHtml = `
+      <html><body>
+        <div id="main">
+          <h3 class="heading">Sorry!</h3>
+          <p>This work is only available to registered users of the Archive. If you already have an Archive of Our Own account, log in now.</p>
+          <div id="loginform">
+            <form class="new_user" id="new_user" action="/users/login" method="post"></form>
+          </div>
+        </div>
+      </body></html>
+    `;
+    const normalWithSmallLoginHtml = `
+      <html><body>
+        <div id="header">
+          <div id="small_login">
+            <form id="new_user_session_small" class="new_user" action="/users/login" method="post"></form>
+          </div>
+        </div>
+        ${AO3_WORK_HTML}
+      </body></html>
+    `;
+    const unrevealedHtml = `
+      <html><body>
+        <div id="main">
+          <p class="notice">This work is part of an ongoing challenge and will be revealed soon!</p>
+        </div>
+      </body></html>
+    `;
+    const hiddenErrorHtml = `
+      <html><body>
+        <div class="flash error">Sorry, you don't have permission to access the page you were trying to reach.</div>
+      </body></html>
+    `;
+
+    let mode: "restricted" | "normal" | "unrevealed" | "error" = "restricted";
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async () => {
+        if (mode === "restricted") return new Response(restrictedLoginHtml, { status: 200 });
+        if (mode === "normal") return new Response(normalWithSmallLoginHtml, { status: 200 });
+        if (mode === "unrevealed") return new Response(unrevealedHtml, { status: 200 });
+        return new Response(hiddenErrorHtml, { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+
+    const lockedWork = await adapter.getWork("100");
+    assert.equal(lockedWork.isLocked, true);
+    const lockedChapter = await adapter.getChapter("100", "200");
+    assert.equal(lockedChapter.isLocked, true);
+
+    mode = "normal";
+    const normalWork = await adapter.getWork("555");
+    assert.equal(normalWork.isLocked, undefined);
+    assert.equal(normalWork.title, "A Study in Amber");
+
+    mode = "unrevealed";
+    const mysteryWork = await adapter.getWork("300");
+    assert.equal(mysteryWork.isLocked, true);
+    assert.equal(mysteryWork.title, "Mystery Work (Unrevealed)");
+    const mysteryChapter = await adapter.getChapter("300", "single");
+    assert.equal(mysteryChapter.isLocked, true);
+    assert.equal(mysteryChapter.title, "Mystery Work (Unrevealed)");
+
+    mode = "error";
+    await assert.rejects(
+      () => adapter.getWork("400"),
+      (err: unknown) =>
+        err instanceof UpstreamError &&
+        err.status === 403 &&
+        err.message.includes("don't have permission"),
+    );
+  });
+
+  it("extracts chapters from AO3 entire-work layout when view_full_works is enabled", async () => {
+    const fullWorkHtml = `
+      <div id="workskin">
+        <div class="preface group">
+          <h2 class="title heading">
+            Full Work
+          </h2>
+          <h3 class="byline heading"><a rel="author" href="/users/writer">writer</a></h3>
+        </div>
+        <dl class="work meta group"><dd class="language">English</dd></dl>
+        <dl class="stats"><dd class="chapters">2/2</dd><dd class="words">1,000</dd></dl>
+        <div id="chapters">
+          <div class="chapter" id="chapter-1">
+            <h3 class="title"><a href="/works/900/chapters/1001">Chapter 1</a>: Dawn</h3>
+            <div class="userstuff"><p>First.</p></div>
+          </div>
+          <div class="chapter" id="chapter-2">
+            <h3 class="title"><a href="/works/900/chapters/1002">Chapter 2</a>: Dusk</h3>
+            <div class="userstuff"><p>Second.</p></div>
+          </div>
+        </div>
+      </div>
+    `;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async () => new Response(fullWorkHtml, { status: 200 }),
+      sleepFn: async () => undefined,
+    });
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const work = await adapter.getWork("900");
+    assert.equal(work.title, "Full Work");
+    assert.deepEqual(work.chapters, [
+      { id: "1001", title: "Chapter 1: Dawn", index: 0 },
+      { id: "1002", title: "Chapter 2: Dusk", index: 1 },
+    ]);
   });
 });

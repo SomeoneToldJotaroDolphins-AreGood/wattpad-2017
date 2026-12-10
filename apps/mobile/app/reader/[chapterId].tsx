@@ -436,31 +436,48 @@ export default function ReaderScreen() {
       }
       if (cancelled) return;
 
-      let loaded = cached;
+      const hasUsableCache =
+        Boolean(cached) &&
+        !cached?.isLocked &&
+        (cached?.paragraphs.length ?? 0) > 0;
+
+      let loaded = hasUsableCache ? cached : null;
       if (!loaded) {
         if (!parsed) {
-          setError(
-            "This chapter is not available offline. Open the story first to load it.",
-          );
-          setLoading(false);
-          return;
-        }
-        try {
-          loaded = await apiClient.getChapter(
-            parsed.source,
-            parsed.sourceId,
-            chapterId,
-            controller.signal,
-          );
-          if (cancelled) return;
-          await saveChapter(loaded).catch(() => undefined);
-        } catch (err) {
-          if (cancelled || controller.signal.aborted) return;
-          setError(
-            err instanceof Error ? err.message : "Could not load this chapter.",
-          );
-          setLoading(false);
-          return;
+          if (cached) {
+            loaded = cached;
+          } else {
+            setError(
+              "This chapter is not available offline. Open the story first to load it.",
+            );
+            setLoading(false);
+            return;
+          }
+        } else {
+          try {
+            const remote = await apiClient.getChapter(
+              parsed.source,
+              parsed.sourceId,
+              chapterId,
+              controller.signal,
+            );
+            if (cancelled) return;
+            loaded = remote;
+            if (!loaded.isLocked && loaded.paragraphs.length > 0) {
+              await saveChapter(loaded).catch(() => undefined);
+            }
+          } catch (err) {
+            if (cancelled || controller.signal.aborted) return;
+            if (cached) {
+              loaded = cached;
+            } else {
+              setError(
+                err instanceof Error ? err.message : "Could not load this chapter.",
+              );
+              setLoading(false);
+              return;
+            }
+          }
         }
       }
 

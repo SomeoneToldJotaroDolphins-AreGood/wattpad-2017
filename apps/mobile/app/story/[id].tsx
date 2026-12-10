@@ -136,6 +136,7 @@ export default function StoryDetailScreen() {
   const lastSyncedRef = useRef<string>("");
   useEffect(() => {
     if (!remoteQuery.data || !localRecord) return;
+    if (remoteQuery.data.isLocked && !localRecord.work.isLocked) return;
     const syncKey = `${remoteQuery.data.id}:${remoteQuery.dataUpdatedAt}`;
     if (lastSyncedRef.current === syncKey) return;
     lastSyncedRef.current = syncKey;

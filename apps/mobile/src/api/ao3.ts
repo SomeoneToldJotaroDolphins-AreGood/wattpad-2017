@@ -125,12 +125,96 @@ function deriveStatus(
   return completeHint === false ? "ongoing" : "unknown";
 }
 
+function buildAo3CookieHeader(
+  upstreamCookie?: string,
+  includeViewAdult = false,
+): string | undefined {
+  const cleaned = upstreamCookie?.trim().replace(/[;\s]+$/, "") ?? "";
+  if (!includeViewAdult) {
+    return cleaned || undefined;
+  }
+  if (!cleaned) {
+    return "view_adult=true";
+  }
+  if (/(?:^|;\s*)view_adult=/i.test(cleaned)) {
+    return cleaned.replace(/(^|;\s*)view_adult=[^;]*/i, "$1view_adult=true");
+  }
+  return `${cleaned}; view_adult=true`;
+}
+
+function extractAo3AdultProceedPath(
+  $: CheerioDoc,
+  originalPath: string,
+): string | null {
+  if ($("#workskin").length > 0) return null;
+  const href = $('ul.actions a[href*="view_adult=true"]').first().attr("href")?.trim();
+  if (!href) return null;
+  const hasAdultWarning =
+    $("p.caution").length > 0 ||
+    /adult content/i.test($("h2.landmark.heading, p.caution, #main").text());
+  if (!hasAdultWarning) return null;
+
+  let relativePath: string | null = null;
+  if (href.startsWith("/") && !href.startsWith("//")) {
+    relativePath = href;
+  } else if (href.startsWith(`${AO3_ORIGIN}/`)) {
+    relativePath = href.slice(AO3_ORIGIN.length);
+  }
+  if (!relativePath) return null;
+
+  if (
+    originalPath.includes("show_comments=true") &&
+    !/[?&]show_comments=/.test(relativePath)
+  ) {
+    relativePath += `${relativePath.includes("?") ? "&" : "?"}show_comments=true`;
+  }
+  return relativePath;
+}
+
 function isAo3LockedPage($: CheerioDoc): boolean {
-  const flashText = $(".flash.error, .flash.notice").text();
-  if (/only available to registered users/i.test(flashText)) {
+  if ($("#workskin").length > 0) return false;
+  const noticeText = $(".flash.error, .flash.notice, #main p").text();
+  if (
+    /only available to registered users/i.test(noticeText) ||
+    /don't have permission to access the page you were trying to reach[\s\S]*log in/i.test(
+      noticeText,
+    )
+  ) {
     return true;
   }
-  return $("form#new_user_session").length > 0 && $("#workskin").length === 0;
+  return (
+    $("#loginform form").length > 0 ||
+    $("form#new_user_session").length > 0 ||
+    $("form#new_user").not("#small_login form, #header form").length > 0
+  );
+}
+
+function isAo3UnrevealedPage($: CheerioDoc): boolean {
+  return (
+    $("#workskin").length === 0 &&
+    /ongoing challenge and will be revealed soon/i.test(
+      $("p.notice, #main .notice").text(),
+    )
+  );
+}
+
+function assertAo3WorkDom($: CheerioDoc): void {
+  if (
+    $("#workskin").length > 0 ||
+    $("#chapters").length > 0 ||
+    $("h2.title.heading").length > 0
+  ) {
+    return;
+  }
+  const flashError = $(".flash.error")
+    .first()
+    .text()
+    .replace(/\s+/g, " ")
+    .trim();
+  throw new UpstreamError(
+    flashError || "AO3 work page was unavailable or could not be parsed.",
+    flashError ? 403 : 502,
+  );
 }
 
 function extractChapterIdFromHref(href: string | undefined): string | undefined {
@@ -181,6 +265,7 @@ export class Ao3Adapter {
     pathOrUrl: string,
     upstreamCookie?: string,
     signal?: AbortSignal,
+    includeViewAdult = false,
   ): Promise<string> {
     const url = pathOrUrl.startsWith("http")
       ? pathOrUrl
@@ -192,8 +277,9 @@ export class Ao3Adapter {
     };
 
     // Send personal AO3 session cookie strictly to archiveofourown.org; never log it.
-    if (upstreamCookie?.trim()) {
-      headers["Cookie"] = upstreamCookie.trim();
+    const cookieHeader = buildAo3CookieHeader(upstreamCookie, includeViewAdult);
+    if (cookieHeader) {
+      headers["Cookie"] = cookieHeader;
     }
 
     const response = await this.rateLimiter.fetchWithBackoff(url, {
@@ -219,17 +305,36 @@ export class Ao3Adapter {
     return response.text();
   }
 
+  private async fetchWorkPage(
+    path: string,
+    upstreamCookie?: string,
+    signal?: AbortSignal,
+  ): Promise<CheerioDoc> {
+    const html = await this.fetchHtml(path, upstreamCookie, signal, true);
+    const $ = loadHtml(html);
+    const proceedPath = extractAo3AdultProceedPath($, path);
+    if (!proceedPath) {
+      return $;
+    }
+    const nextHtml = await this.fetchHtml(
+      proceedPath,
+      upstreamCookie,
+      signal,
+      true,
+    );
+    return loadHtml(nextHtml);
+  }
+
   async getWork(
     workId: string,
     upstreamCookie?: string,
     signal?: AbortSignal,
   ): Promise<UnifiedWork> {
-    const html = await this.fetchHtml(
+    const $ = await this.fetchWorkPage(
       `/works/${encodeURIComponent(workId)}?view_adult=true`,
       upstreamCookie,
       signal,
     );
-    const $ = loadHtml(html);
 
     if (isAo3LockedPage($)) {
       return {
@@ -251,7 +356,31 @@ export class Ao3Adapter {
       };
     }
 
-    const title = $("h2.title.heading").first().text().trim() || "Untitled";
+    if (isAo3UnrevealedPage($)) {
+      return {
+        id: makeWorkId("ao3", workId),
+        source: "ao3",
+        sourceId: workId,
+        title: "Mystery Work (Unrevealed)",
+        author: { name: "AO3 Archive", id: "ao3" },
+        coverUrl: null,
+        summary:
+          "This work is part of an ongoing AO3 challenge and has not been revealed yet.",
+        status: "unknown",
+        language: "English",
+        stats: { reads: 0, votes: 0, parts: 0 },
+        tags: { freeform: [] },
+        chapters: [],
+        updatedAt: new Date().toISOString(),
+        isLocked: true,
+      };
+    }
+
+    assertAo3WorkDom($);
+
+    const title =
+      $("h2.title.heading").first().text().replace(/\s+/g, " ").trim() ||
+      "Untitled";
     const authorLinks = $('h3.byline.heading a[rel="author"]');
     const authorNames = authorLinks
       .map((_, el) => $(el).text().trim())
@@ -303,6 +432,21 @@ export class Ao3Adapter {
         chapters.push({ id, title: chTitle, index: chIdx });
       }
     });
+
+    if (chapters.length === 0) {
+      const seenChapterIds = new Set<string>();
+      $("#chapters .chapter").each((_, el) => {
+        const link = $(el).find('.title a[href*="/chapters/"]').first();
+        const chId = extractChapterIdFromHref(link.attr("href"));
+        if (!chId || seenChapterIds.has(chId)) return;
+        seenChapterIds.add(chId);
+        const chIdx = chapters.length;
+        const chTitle =
+          $(el).find(".title").first().text().replace(/\s+/g, " ").trim() ||
+          `Chapter ${chIdx + 1}`;
+        chapters.push({ id: chId, title: chTitle, index: chIdx });
+      });
+    }
 
     if (chapters.length === 0) {
       chapters.push({
@@ -365,8 +509,7 @@ export class Ao3Adapter {
       ? `/works/${encodeURIComponent(workId)}?view_adult=true`
       : `/works/${encodeURIComponent(workId)}/chapters/${encodeURIComponent(chapterId)}?view_adult=true`;
 
-    const html = await this.fetchHtml(path, upstreamCookie, signal);
-    const $ = loadHtml(html);
+    const $ = await this.fetchWorkPage(path, upstreamCookie, signal);
 
     if (isAo3LockedPage($)) {
       return {
@@ -379,6 +522,20 @@ export class Ao3Adapter {
         isLocked: true,
       };
     }
+
+    if (isAo3UnrevealedPage($)) {
+      return {
+        id: chapterId,
+        workId: makeWorkId("ao3", workId),
+        source: "ao3",
+        title: "Mystery Work (Unrevealed)",
+        index: 0,
+        paragraphs: [],
+        isLocked: true,
+      };
+    }
+
+    assertAo3WorkDom($);
 
     // Determine chapter index and prev/next navigation from dropdown or nav links.
     const optionIds: string[] = [];
@@ -409,8 +566,14 @@ export class Ao3Adapter {
         ? optionIds[selectedIndex + 1]
         : undefined);
 
-    const chapterHeading = $("#chapters .chapter .title").first().text().trim();
-    const workTitle = $("h2.title.heading").first().text().trim() || "Untitled";
+    const chapterHeading = $("#chapters .chapter .title")
+      .first()
+      .text()
+      .replace(/\s+/g, " ")
+      .trim();
+    const workTitle =
+      $("h2.title.heading").first().text().replace(/\s+/g, " ").trim() ||
+      "Untitled";
     const title = chapterHeading || workTitle;
 
     // Extract start notes separately from chapter prose.
@@ -840,8 +1003,7 @@ export class Ao3Adapter {
       ? `/works/${encodeURIComponent(workId)}?show_comments=true&view_adult=true`
       : `/works/${encodeURIComponent(workId)}/chapters/${encodeURIComponent(chapterId)}?show_comments=true&view_adult=true`;
 
-    const html = await this.fetchHtml(path, upstreamCookie, signal);
-    const $ = loadHtml(html);
+    const $ = await this.fetchWorkPage(path, upstreamCookie, signal);
 
     const comments: UnifiedComment[] = [];
     $("ol.thread li.comment").each((_, el) => {

@@ -241,6 +241,9 @@ export async function downloadWorkOfflineWithDeps(
           stub.id,
           signal,
         );
+        if (chapter.isLocked) {
+          break;
+        }
         await deps.saveChapter(chapter);
         downloaded += 1;
         saved = true;
