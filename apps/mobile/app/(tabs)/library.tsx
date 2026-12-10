@@ -31,6 +31,7 @@ import type { SourceFilter, UnifiedWork } from "@wattpad2017/shared";
 import { apiClient } from "../../src/api/client";
 import { AppHeader } from "../../src/components/AppHeader";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
+import { ExportPdfModal } from "../../src/components/ExportPdfModal";
 import { ReadingListModal } from "../../src/components/ReadingListModal";
 import {
   TopSubTabBar,
@@ -149,6 +150,9 @@ export default function LibraryScreen() {
   const [seeding, setSeeding] = useState(false);
   const [menuTarget, setMenuTarget] = useState<LibraryWorkRecord | null>(null);
   const [listModalWork, setListModalWork] = useState<UnifiedWork | null>(null);
+  const [exportTarget, setExportTarget] = useState<LibraryWorkRecord | null>(
+    null,
+  );
   const [selectedListId, setSelectedListId] = useState<string | null>(null);
   const [newListName, setNewListName] = useState("");
   const [downloadProgress, setDownloadProgress] =
@@ -988,6 +992,20 @@ export default function LibraryScreen() {
               <Pressable
                 onPress={() => {
                   const target = menuTarget;
+                  closeMenuAndRun(() => setExportTarget(target));
+                }}
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && styles.actionRowPressed,
+                ]}
+              >
+                <Text style={styles.actionRowText}>Export as PDF</Text>
+              </Pressable>
+              <View style={styles.hairline} />
+
+              <Pressable
+                onPress={() => {
+                  const target = menuTarget;
                   closeMenuAndRun(() => setListModalWork(target.work));
                 }}
                 style={({ pressed }) => [
@@ -1046,6 +1064,14 @@ export default function LibraryScreen() {
         work={listModalWork}
         onClose={() => setListModalWork(null)}
         onUpdated={() => void loadLibrary()}
+      />
+
+      <ExportPdfModal
+        visible={exportTarget !== null}
+        work={exportTarget?.work ?? null}
+        downloadedCount={exportTarget?.downloadedChapters ?? 0}
+        onClose={() => setExportTarget(null)}
+        onLibraryUpdated={() => void loadLibrary()}
       />
     </View>
   );

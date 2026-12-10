@@ -23,6 +23,7 @@ import {
   Check,
   ChevronRight,
   Download,
+  FileDown,
   ListPlus,
   Lock,
   MoreVertical,
@@ -40,6 +41,7 @@ import {
 } from "@wattpad2017/shared";
 import { apiClient } from "../../src/api/client";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
+import { ExportPdfModal } from "../../src/components/ExportPdfModal";
 import { ReadingListModal } from "../../src/components/ReadingListModal";
 import { StatRow } from "../../src/components/StatRow";
 import { TagGroup, type TagGroupKind } from "../../src/components/TagGroup";
@@ -85,6 +87,7 @@ export default function StoryDetailScreen() {
   const [tocOpen, setTocOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [listModalOpen, setListModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [heroLocalFailed, setHeroLocalFailed] = useState(false);
   const [heroRemoteFailed, setHeroRemoteFailed] = useState(false);
@@ -821,6 +824,33 @@ export default function StoryDetailScreen() {
           </View>
         </Pressable>
         <View style={styles.hairline} />
+
+        {/* Full-Width 48px Export as PDF Row */}
+        <Pressable
+          style={({ pressed }) => [
+            styles.tocRow,
+            pressed && styles.tocRowPressed,
+          ]}
+          onPress={() => setExportModalOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Export story as PDF"
+        >
+          <View style={styles.exportRowLeft}>
+            <FileDown size={17} color={TOKENS.colors.textPrimary} />
+            <Text style={styles.tocLabel}>Export as PDF</Text>
+          </View>
+          <View style={styles.tocRight}>
+            {allDownloaded ? (
+              <Text style={styles.tocCount}>Ready offline</Text>
+            ) : downloadedIds.size > 0 ? (
+              <Text style={styles.tocCount}>
+                {downloadedIds.size} offline
+              </Text>
+            ) : null}
+            <ChevronRight size={18} color={TOKENS.colors.textMuted} />
+          </View>
+        </Pressable>
+        <View style={styles.hairline} />
       </ScrollView>
 
       {/* Table of Contents Modal */}
@@ -943,6 +973,17 @@ export default function StoryDetailScreen() {
               style={styles.menuRow}
               accessibilityRole="button"
               onPress={() => {
+                closeMenuAndRun(() => setExportModalOpen(true));
+              }}
+            >
+              <FileDown size={18} color={TOKENS.colors.textPrimary} />
+              <Text style={styles.menuRowText}>Export as PDF</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.menuRow}
+              accessibilityRole="button"
+              onPress={() => {
                 closeMenuAndRun(() => setListModalOpen(true));
               }}
             >
@@ -986,6 +1027,14 @@ export default function StoryDetailScreen() {
         work={work}
         onClose={() => setListModalOpen(false)}
         onUpdated={() => void loadLocalState()}
+      />
+
+      <ExportPdfModal
+        visible={exportModalOpen}
+        work={work}
+        downloadedCount={downloadedIds.size}
+        onClose={() => setExportModalOpen(false)}
+        onLibraryUpdated={() => void loadLocalState()}
       />
     </View>
   );
@@ -1305,6 +1354,11 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "600",
     color: TOKENS.colors.textPrimary,
+  },
+  exportRowLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
   },
   tocRight: {
     flexDirection: "row",

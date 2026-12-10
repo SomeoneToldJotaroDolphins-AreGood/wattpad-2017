@@ -533,6 +533,22 @@ export async function saveChapter(chapter: UnifiedChapter): Promise<void> {
   );
 }
 
+function mapChapterRow(row: ChapterRow): UnifiedChapter {
+  return {
+    id: row.id,
+    workId: row.work_id as WorkId,
+    source: (row.source === "ao3" ? "ao3" : "wattpad") as Source,
+    title: row.title,
+    index: row.chapter_index,
+    startNotes: row.start_notes ?? undefined,
+    endNotes: row.end_notes ?? undefined,
+    paragraphs: safeParseJson<UnifiedParagraph[]>(row.paragraphs_json, []),
+    prevChapterId: row.prev_chapter_id ?? undefined,
+    nextChapterId: row.next_chapter_id ?? undefined,
+    isLocked: Boolean(row.locked),
+  };
+}
+
 export async function getChapter(
   chapterId: string,
   workId?: WorkId,
@@ -547,20 +563,18 @@ export async function getChapter(
         `SELECT * FROM chapters WHERE id = ?`,
         [chapterId],
       );
-  if (!row) return null;
-  return {
-    id: row.id,
-    workId: row.work_id as WorkId,
-    source: (row.source === "ao3" ? "ao3" : "wattpad") as Source,
-    title: row.title,
-    index: row.chapter_index,
-    startNotes: row.start_notes ?? undefined,
-    endNotes: row.end_notes ?? undefined,
-    paragraphs: safeParseJson<UnifiedParagraph[]>(row.paragraphs_json, []),
-    prevChapterId: row.prev_chapter_id ?? undefined,
-    nextChapterId: row.next_chapter_id ?? undefined,
-    isLocked: Boolean(row.locked),
-  };
+  return row ? mapChapterRow(row) : null;
+}
+
+export async function getChaptersForWork(
+  workId: WorkId,
+): Promise<UnifiedChapter[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<ChapterRow>(
+    `SELECT * FROM chapters WHERE work_id = ? ORDER BY chapter_index ASC`,
+    [workId],
+  );
+  return rows.map(mapChapterRow);
 }
 
 export async function getDownloadedChapterIds(
