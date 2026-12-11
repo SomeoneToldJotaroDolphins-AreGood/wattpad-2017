@@ -16,6 +16,7 @@ import { Ao3Adapter } from "./ao3";
 import { UpstreamError } from "./errors";
 import { PoliteRateLimiter, type FetchLike } from "./rateLimiter";
 import { WattpadAdapter } from "./wattpad";
+import { normalizeSearchText } from "../utils/searchHelpers";
 import {
   buildWattpadProxyUrl,
   isAllowedWattpadUrl,
@@ -38,14 +39,48 @@ export function resolveDirectMediaUrl(
   return sanitizeMediaUrl(trimmed);
 }
 
-function interleave(a: UnifiedWork[], b: UnifiedWork[]): UnifiedWork[] {
+function interleaveUniqueWorks(
+  a: readonly UnifiedWork[],
+  b: readonly UnifiedWork[],
+  excludeIds?: ReadonlySet<string>,
+  limit?: number,
+): UnifiedWork[] {
   const out: UnifiedWork[] = [];
+  const seen = new Set<string>(excludeIds);
   const max = Math.max(a.length, b.length);
   for (let i = 0; i < max; i++) {
-    const left = a[i];
-    const right = b[i];
-    if (left) out.push(left);
-    if (right) out.push(right);
+    for (const candidate of [a[i], b[i]]) {
+      if (!candidate || seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      out.push(candidate);
+      if (limit !== undefined && out.length >= limit) {
+        return out;
+      }
+    }
+  }
+  return out;
+}
+
+function interleaveUniqueTags(
+  a: readonly string[],
+  b: readonly string[],
+  limit = 10,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const max = Math.max(a.length, b.length);
+  for (let i = 0; i < max; i++) {
+    for (const raw of [a[i], b[i]]) {
+      if (!raw) continue;
+      const trimmed = raw.trim();
+      const norm = normalizeSearchText(trimmed);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(trimmed);
+      if (out.length >= limit) {
+        return out;
+      }
+    }
   }
   return out;
 }
@@ -178,6 +213,7 @@ export class DirectClient {
     sort?: SearchSort;
     page?: number;
     limit?: number;
+    includeRelated?: boolean;
     ao3?: Ao3Filters;
     wattpad?: WattpadFilters;
     signal?: AbortSignal;
@@ -191,6 +227,9 @@ export class DirectClient {
       ...(params.sort ? { sort: params.sort } : {}),
       page,
       limit,
+      ...(params.includeRelated !== undefined
+        ? { includeRelated: params.includeRelated }
+        : {}),
       ...(params.source !== "wattpad" && params.ao3 ? { ao3: params.ao3 } : {}),
       ...(params.source !== "ao3" && params.wattpad
         ? { wattpad: params.wattpad }
@@ -218,12 +257,18 @@ export class DirectClient {
     const warnings: string[] = [];
     let wpItems: UnifiedWork[] = [];
     let ao3Items: UnifiedWork[] = [];
+    let wpRelated: UnifiedWork[] = [];
+    let ao3Related: UnifiedWork[] = [];
+    let wpRelatedTags: string[] = [];
+    let ao3RelatedTags: string[] = [];
     let hasMore = false;
     let total = 0;
     let hasTotal = false;
 
     if (wpSettled.status === "fulfilled") {
       wpItems = wpSettled.value.items;
+      wpRelated = wpSettled.value.relatedItems ?? [];
+      wpRelatedTags = wpSettled.value.relatedTags ?? [];
       hasMore = hasMore || wpSettled.value.hasMore;
       if (typeof wpSettled.value.total === "number") {
         total += wpSettled.value.total;
@@ -235,6 +280,8 @@ export class DirectClient {
 
     if (ao3Settled.status === "fulfilled") {
       ao3Items = ao3Settled.value.items;
+      ao3Related = ao3Settled.value.relatedItems ?? [];
+      ao3RelatedTags = ao3Settled.value.relatedTags ?? [];
       hasMore = hasMore || ao3Settled.value.hasMore;
       if (typeof ao3Settled.value.total === "number") {
         total += ao3Settled.value.total;
@@ -248,12 +295,28 @@ export class DirectClient {
       throw new UpstreamError(warnings.join(" "), 502);
     }
 
+    const items = interleaveUniqueWorks(wpItems, ao3Items);
+    const directIds = new Set(items.map((w) => w.id));
+    const relatedItems = interleaveUniqueWorks(
+      wpRelated,
+      ao3Related,
+      directIds,
+      16,
+    );
+    const relatedTags = interleaveUniqueTags(
+      wpRelatedTags,
+      ao3RelatedTags,
+      10,
+    );
+
     return {
-      items: interleave(wpItems, ao3Items),
+      items,
       page,
       hasMore,
       ...(hasTotal && total > 0 ? { total } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(relatedItems.length > 0 ? { relatedItems } : {}),
+      ...(relatedTags.length > 0 ? { relatedTags } : {}),
     };
   }
 

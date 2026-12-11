@@ -256,6 +256,93 @@ describe("DirectClient media URLs & AO3 cookie isolation", () => {
       ["ao3:202"],
     );
     assert.deepEqual(partialSearch.warnings, ["Wattpad search failed."]);
+
+    const relatedClient = new DirectClient({
+      fetchImpl: async (input) => {
+        const urlStr = String(input);
+        if (urlStr.includes("wattpad.com")) {
+          const parsed = new URL(urlStr);
+          const q = parsed.searchParams.get("query");
+          if (q === "#taekook") {
+            return new Response(
+              JSON.stringify({
+                stories: [
+                  {
+                    id: "101",
+                    title: "Kletka | Taekook",
+                    tags: ["Taekook", "Political"],
+                    user: { name: "w_author", username: "w_author" },
+                  },
+                  {
+                    id: "102",
+                    title: "Seoul Coup",
+                    tags: ["Taekook", "Historical"],
+                    user: { name: "w_author2", username: "w_author2" },
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              stories: [
+                {
+                  id: "101",
+                  title: "Kletka | Taekook",
+                  tags: ["Taekook", "Political"],
+                  user: { name: "w_author", username: "w_author" },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (urlStr.includes("Kletka*")) {
+          return new Response(
+            `<html><body><ol class="work index group">
+              <li class="work blurb group" id="work_203">
+                <div class="header module"><h4 class="heading"><a href="/works/203">Related AO3 Fic</a> by <a rel="author" href="/users/a2">a2</a></h4></div>
+                <ul class="tags commas"><li class="freeforms"><a class="tag">taekook</a></li><li class="freeforms"><a class="tag">Slow Burn</a></li></ul>
+                <dl class="stats"><dd class="chapters">1/1</dd><dd class="kudos">10</dd><dd class="hits">50</dd></dl>
+              </li>
+            </ol></body></html>`,
+            { status: 200 },
+          );
+        }
+
+        return new Response(
+          `<html><body><ol class="work index group">
+            <li class="work blurb group" id="work_202">
+              <div class="header module"><h4 class="heading"><a href="/works/202">Kletka AO3</a> by <a rel="author" href="/users/a1">a1</a></h4></div>
+              <ul class="tags commas"><li class="freeforms"><a class="tag">Taekook</a></li><li class="freeforms"><a class="tag">Angst</a></li></ul>
+              <dl class="stats"><dd class="chapters">1/1</dd><dd class="kudos">20</dd><dd class="hits">100</dd></dl>
+            </li>
+          </ol></body></html>`,
+          { status: 200 },
+        );
+      },
+      ao3MinDelayMs: 0,
+    });
+
+    const relatedRes = await relatedClient.search({
+      source: "all",
+      q: "Kletka",
+    });
+    assert.deepEqual(
+      relatedRes.items.map((w) => w.id),
+      ["wp:101", "ao3:202"],
+    );
+    assert.deepEqual(
+      relatedRes.relatedItems?.map((w) => w.id),
+      ["wp:102", "ao3:203"],
+    );
+    assert.ok(relatedRes.relatedTags && relatedRes.relatedTags.length > 0);
+    const normalizedTagCount = new Set(
+      relatedRes.relatedTags.map((t) => t.toLowerCase()),
+    ).size;
+    assert.equal(normalizedTagCount, relatedRes.relatedTags.length);
   });
 });
 
@@ -733,20 +820,36 @@ describe("Phase 4 dual-source search -> detail -> offline flow (on-device Direct
       },
     });
 
+    const requestRecords = requestedUrls.map((url, idx) => ({
+      url,
+      cookie: seenCookies[idx] ?? null,
+    }));
+    const wpRequests = requestRecords.filter((r) => r.url.includes("wattpad.com"));
+    const ao3Requests = requestRecords.filter((r) =>
+      r.url.includes("archiveofourown.org"),
+    );
+
     assert.equal(wpSearch.items[0]?.id, "wp:901");
     assert.equal(
       wpSearch.items[0]?.coverUrl,
       "https://img.wattpad.com/cover/901.jpg",
     );
     assert.equal(ao3Search.items[0]?.id, "ao3:777");
-    assert.ok(requestedUrls[0]?.includes("limit=20"));
+    assert.ok(wpRequests[0]?.url.includes("limit=20"));
     assert.ok(
-      requestedUrls[1]?.includes("work_search%5Barchive_warning_ids%5D%5B%5D=16"),
+      ao3Requests.some(
+        (r) =>
+          r.url.includes("work_search%5Barchive_warning_ids%5D%5B%5D=16") &&
+          r.url.includes("work_search%5Bcomplete%5D=T"),
+      ),
     );
-    assert.ok(requestedUrls[1]?.includes("work_search%5Bcomplete%5D=T"));
     // Wattpad requests must NOT leak AO3 cookie; AO3 requests MUST forward it
-    assert.equal(seenCookies[0], null);
-    assert.equal(seenCookies[1], "_otwarchive_session=abc123");
+    assert.ok(wpRequests.length > 0);
+    assert.ok(ao3Requests.length > 0);
+    assert.ok(wpRequests.every((r) => r.cookie === null));
+    assert.ok(
+      ao3Requests.every((r) => r.cookie === "_otwarchive_session=abc123"),
+    );
 
     // 2. Open details + save to local library + download offline sequentially
     const localWorks = new Map<string, UnifiedWork>();

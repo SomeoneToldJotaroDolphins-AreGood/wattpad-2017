@@ -33,6 +33,7 @@ import {
 } from "../../src/components/Ao3FilterSheet";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
 import { StatRow } from "../../src/components/StatRow";
+import { StoryCarousel } from "../../src/components/StoryCarousel";
 import {
   TopSubTabBar,
   type SubTabItem,
@@ -166,9 +167,17 @@ interface ActiveFilterChipItem {
   onRemove: () => void;
 }
 
-function SearchItemSeparator() {
-  return <View style={styles.hairline} />;
-}
+type SearchListRow =
+  | { kind: "work"; key: string; work: UnifiedWork }
+  | { kind: "relatedHeader"; key: string; title: string; subtitle?: string }
+  | {
+      kind: "relatedCarousel";
+      key: string;
+      title: string;
+      subtitle: string;
+      items: UnifiedWork[];
+    }
+  | { kind: "relatedWork"; key: string; work: UnifiedWork };
 
 export default function SearchScreen() {
   const router = useRouter();
@@ -201,6 +210,8 @@ export default function SearchScreen() {
   const [wpFilterSheetOpen, setWpFilterSheetOpen] = useState(false);
 
   const [results, setResults] = useState<UnifiedWork[]>([]);
+  const [relatedResults, setRelatedResults] = useState<UnifiedWork[]>([]);
+  const [relatedTags, setRelatedTags] = useState<string[]>([]);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [page, setPage] = useState(1);
@@ -251,6 +262,8 @@ export default function SearchScreen() {
         setLoading(false);
         setLoadingMore(false);
         setResults([]);
+        setRelatedResults([]);
+        setRelatedTags([]);
         setTotalCount(null);
         setWarnings([]);
         setHasMore(false);
@@ -274,6 +287,8 @@ export default function SearchScreen() {
         setErrorMsg(null);
         setLoadMoreError(null);
         setTotalCount(null);
+        setRelatedResults([]);
+        setRelatedTags([]);
       }
       setHasSearched(true);
 
@@ -308,7 +323,12 @@ export default function SearchScreen() {
           return merged;
         });
         if (!opts.append) {
+          setRelatedResults(res.relatedItems ?? []);
+          setRelatedTags(res.relatedTags ?? []);
           setTotalCount(typeof res.total === "number" ? res.total : null);
+        } else if (res.items.length > 0) {
+          const addedIds = new Set(res.items.map((w) => w.id));
+          setRelatedResults((prev) => prev.filter((w) => !addedIds.has(w.id)));
         }
         setWarnings(res.warnings ?? []);
         setPage(res.page);
@@ -393,6 +413,8 @@ export default function SearchScreen() {
       setLoading(false);
       setLoadingMore(false);
       setResults([]);
+      setRelatedResults([]);
+      setRelatedTags([]);
       setTotalCount(null);
       setWarnings([]);
       setHasMore(false);
@@ -464,6 +486,8 @@ export default function SearchScreen() {
       setLoading(false);
       setLoadingMore(false);
       setResults([]);
+      setRelatedResults([]);
+      setRelatedTags([]);
       setTotalCount(null);
       setWarnings([]);
       setHasSearched(false);
@@ -588,6 +612,25 @@ export default function SearchScreen() {
     setBrowseMode(false);
     void runSearch({
       q: nextQ,
+      tag,
+      source,
+      sort,
+      ao3: ao3Filters,
+      wattpad: wattpadFilters,
+      targetPage: 1,
+      append: false,
+      allowEmptyBrowse: false,
+    });
+  };
+
+  const handleRelatedTagPress = (tag: string) => {
+    lastParamsKeyRef.current = "";
+    setInputText("");
+    setSubmittedQuery("");
+    setActiveTag(tag);
+    setBrowseMode(false);
+    void runSearch({
+      q: "",
       tag,
       source,
       sort,
@@ -886,83 +929,182 @@ export default function SearchScreen() {
     return chips;
   }, [activeTag, ao3Filters, wattpadFilters, source, applyFilterUpdate]);
 
-  const renderResultRow = ({ item }: { item: UnifiedWork }) => {
+  const listRows = useMemo<SearchListRow[]>(() => {
+    const rows: SearchListRow[] = [];
+    if (results.length === 0 && relatedResults.length > 0) {
+      rows.push({
+        kind: "relatedHeader",
+        key: "related-header",
+        title: "Related Stories",
+        subtitle: submittedQuery
+          ? `No exact matches for "${submittedQuery}" — showing related material`
+          : "Showing related material",
+      });
+      for (const work of relatedResults) {
+        rows.push({ kind: "relatedWork", key: `rel:${work.id}`, work });
+      }
+      return rows;
+    }
+
+    if (results.length > 0 && relatedResults.length > 0 && results.length <= 6) {
+      for (const work of results) {
+        rows.push({ kind: "work", key: work.id, work });
+      }
+      rows.push({
+        kind: "relatedHeader",
+        key: "related-header",
+        title: "Related Stories",
+        subtitle: "More stories you might like",
+      });
+      for (const work of relatedResults) {
+        rows.push({ kind: "relatedWork", key: `rel:${work.id}`, work });
+      }
+      return rows;
+    }
+
+    if (results.length > 6 && relatedResults.length > 0) {
+      const head = results.slice(0, 5);
+      const tail = results.slice(5);
+      for (const work of head) {
+        rows.push({ kind: "work", key: work.id, work });
+      }
+      rows.push({
+        kind: "relatedCarousel",
+        key: "related-carousel",
+        title: submittedQuery
+          ? `Related to "${submittedQuery}"`
+          : "Related Stories",
+        subtitle: "Based on matching tags & topics",
+        items: relatedResults,
+      });
+      for (const work of tail) {
+        rows.push({ kind: "work", key: work.id, work });
+      }
+      return rows;
+    }
+
+    for (const work of results) {
+      rows.push({ kind: "work", key: work.id, work });
+    }
+    return rows;
+  }, [results, relatedResults, submittedQuery]);
+
+  const renderWorkCard = (item: UnifiedWork) => {
     const isAo3 = item.source === "ao3";
     const preview = stripHtmlToText(item.summary);
     const previewTags = getPreviewTags(item);
     const primaryFandom = item.tags.fandoms?.[0];
 
     return (
-      <Pressable
-        style={({ pressed }) => [
-          styles.resultRow,
-          isAo3 ? styles.resultRowAo3 : styles.resultRowWp,
-          pressed && styles.rowPressed,
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel={`${item.title} by ${item.author.name}`}
-        onPress={() =>
-          router.push({
-            pathname: "/story/[id]",
-            params: { id: item.id },
-          })
-        }
-      >
-        <BookCoverCard work={item} width={64} compact />
-        <View style={styles.resultBody}>
-          <View style={styles.resultMetaTop}>
-            <View
-              style={[
-                styles.resultSourcePill,
-                isAo3 ? styles.resultSourceAo3 : styles.resultSourceWp,
-              ]}
-            >
-              <Text style={styles.resultSourceText}>
-                {isAo3 ? "AO3" : "WATTPAD"}
-              </Text>
+      <View>
+        <Pressable
+          style={({ pressed }) => [
+            styles.resultRow,
+            isAo3 ? styles.resultRowAo3 : styles.resultRowWp,
+            pressed && styles.rowPressed,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={`${item.title} by ${item.author.name}`}
+          onPress={() =>
+            router.push({
+              pathname: "/story/[id]",
+              params: { id: item.id },
+            })
+          }
+        >
+          <BookCoverCard work={item} width={64} compact />
+          <View style={styles.resultBody}>
+            <View style={styles.resultMetaTop}>
+              <View
+                style={[
+                  styles.resultSourcePill,
+                  isAo3 ? styles.resultSourceAo3 : styles.resultSourceWp,
+                ]}
+              >
+                <Text style={styles.resultSourceText}>
+                  {isAo3 ? "AO3" : "WATTPAD"}
+                </Text>
+              </View>
+              {isAo3 && primaryFandom ? (
+                <Text style={styles.resultFandom} numberOfLines={1}>
+                  {primaryFandom}
+                </Text>
+              ) : null}
+              {item.status === "completed" ? (
+                <View style={styles.resultCompletePill}>
+                  <Text style={styles.resultCompleteText}>Complete</Text>
+                </View>
+              ) : null}
             </View>
-            {isAo3 && primaryFandom ? (
-              <Text style={styles.resultFandom} numberOfLines={1}>
-                {primaryFandom}
+
+            <Text style={styles.resultTitle} numberOfLines={2}>
+              {item.title}
+            </Text>
+            <Text style={styles.resultAuthor} numberOfLines={1}>
+              by {item.author.name}
+              {isAo3 && item.stats.wordCount
+                ? `  •  ${formatCompactCount(item.stats.wordCount)} words`
+                : ""}
+            </Text>
+            <View style={styles.statWrap}>
+              <StatRow stats={item.stats} source={item.source} size="compact" />
+            </View>
+            {preview ? (
+              <Text style={styles.resultSynopsis} numberOfLines={2}>
+                {preview}
               </Text>
             ) : null}
-            {item.status === "completed" ? (
-              <View style={styles.resultCompletePill}>
-                <Text style={styles.resultCompleteText}>Complete</Text>
+            {previewTags.length > 0 ? (
+              <View style={styles.tagRow}>
+                {previewTags.map((tag, idx) => (
+                  <View key={`${item.id}:tag:${idx}`} style={styles.tagChip}>
+                    <Text style={styles.tagChipText} numberOfLines={1}>
+                      {tag}
+                    </Text>
+                  </View>
+                ))}
               </View>
             ) : null}
           </View>
+        </Pressable>
+        <View style={styles.hairline} />
+      </View>
+    );
+  };
 
-          <Text style={styles.resultTitle} numberOfLines={2}>
+  const renderSearchListRow = ({ item }: { item: SearchListRow }) => {
+    if (item.kind === "work" || item.kind === "relatedWork") {
+      return renderWorkCard(item.work);
+    }
+
+    if (item.kind === "relatedHeader") {
+      return (
+        <View style={styles.relatedHeaderBox}>
+          <Text style={styles.relatedHeaderTitle} accessibilityRole="header">
             {item.title}
           </Text>
-          <Text style={styles.resultAuthor} numberOfLines={1}>
-            by {item.author.name}
-            {isAo3 && item.stats.wordCount
-              ? `  •  ${formatCompactCount(item.stats.wordCount)} words`
-              : ""}
-          </Text>
-          <View style={styles.statWrap}>
-            <StatRow stats={item.stats} source={item.source} size="compact" />
-          </View>
-          {preview ? (
-            <Text style={styles.resultSynopsis} numberOfLines={2}>
-              {preview}
-            </Text>
-          ) : null}
-          {previewTags.length > 0 ? (
-            <View style={styles.tagRow}>
-              {previewTags.map((tag, idx) => (
-                <View key={`${item.id}:tag:${idx}`} style={styles.tagChip}>
-                  <Text style={styles.tagChipText} numberOfLines={1}>
-                    {tag}
-                  </Text>
-                </View>
-              ))}
-            </View>
+          {item.subtitle ? (
+            <Text style={styles.relatedHeaderSub}>{item.subtitle}</Text>
           ) : null}
         </View>
-      </Pressable>
+      );
+    }
+
+    return (
+      <View style={styles.relatedCarouselWrap}>
+        <StoryCarousel
+          variant="compact"
+          title={item.title}
+          subtitle={item.subtitle}
+          items={item.items.map((work) => ({ work }))}
+          onPressItem={({ work }) =>
+            router.push({
+              pathname: "/story/[id]",
+              params: { id: work.id },
+            })
+          }
+        />
+      </View>
     );
   };
 
@@ -1170,14 +1312,45 @@ export default function SearchScreen() {
         </View>
       ) : null}
 
-      {hasSearched && !loading && !errorMsg && results.length > 0 ? (
+      {hasSearched &&
+      !loading &&
+      !errorMsg &&
+      (results.length > 0 || relatedResults.length > 0) ? (
         <View style={styles.summaryStrip}>
           <Text style={styles.summaryStripText}>
-            {totalCount !== null
-              ? `${formatCompactCount(totalCount)} results`
-              : `${results.length}${hasMore ? "+" : ""} stories`}{" "}
+            {results.length > 0
+              ? totalCount !== null
+                ? `${formatCompactCount(totalCount)} results`
+                : `${results.length}${hasMore ? "+" : ""} stories`
+              : `${relatedResults.length} related stories`}{" "}
             • {sourceLabel}
           </Text>
+        </View>
+      ) : null}
+
+      {hasSearched && !loading && !errorMsg && relatedTags.length > 0 ? (
+        <View style={styles.relatedTagsBar}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.relatedTagsScroll}
+          >
+            <Text style={styles.relatedTagsLabel}>RELATED</Text>
+            {relatedTags.map((tag) => (
+              <Pressable
+                key={`rel-tag:${tag}`}
+                style={styles.relatedTagChip}
+                hitSlop={4}
+                onPress={() => handleRelatedTagPress(tag)}
+                accessibilityRole="button"
+                accessibilityLabel={`Search related tag ${tag}`}
+              >
+                <Text style={styles.relatedTagChipText} numberOfLines={1}>
+                  #{tag}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
         </View>
       ) : null}
 
@@ -1326,10 +1499,9 @@ export default function SearchScreen() {
         </ScrollView>
       ) : (
         <FlatList
-          data={results}
-          keyExtractor={(item) => item.id}
-          renderItem={renderResultRow}
-          ItemSeparatorComponent={SearchItemSeparator}
+          data={listRows}
+          keyExtractor={(row) => row.key}
+          renderItem={renderSearchListRow}
           contentContainerStyle={styles.resultsList}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -1393,7 +1565,7 @@ export default function SearchScreen() {
                   </Pressable>
                 )}
               </View>
-            ) : results.length > 0 ? (
+            ) : listRows.length > 0 ? (
               <Text style={styles.endText}>End of results</Text>
             ) : (
               <View style={styles.footerSpacer} />
@@ -1619,6 +1791,63 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "600",
     color: TOKENS.colors.textSecondary,
+  },
+  relatedTagsBar: {
+    backgroundColor: TOKENS.colors.bgPrimary,
+    borderBottomWidth: 1,
+    borderBottomColor: TOKENS.colors.borderHairline,
+  },
+  relatedTagsScroll: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 6,
+    alignItems: "center",
+  },
+  relatedTagsLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+    color: TOKENS.colors.textMuted,
+    marginRight: 2,
+  },
+  relatedTagChip: {
+    minHeight: 28,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: TOKENS.radius.chip,
+    backgroundColor: TOKENS.colors.bgChip,
+    borderWidth: 1,
+    borderColor: TOKENS.colors.borderHairline,
+    justifyContent: "center",
+    maxWidth: 180,
+  },
+  relatedTagChipText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: TOKENS.colors.textPrimary,
+  },
+  relatedHeaderBox: {
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 10,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
+    borderBottomWidth: 1,
+    borderBottomColor: TOKENS.colors.borderHairline,
+    gap: 2,
+  },
+  relatedHeaderTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: TOKENS.colors.textPrimary,
+    letterSpacing: 0.3,
+  },
+  relatedHeaderSub: {
+    fontSize: 12,
+    color: TOKENS.colors.textSecondary,
+  },
+  relatedCarouselWrap: {
+    paddingTop: 8,
+    backgroundColor: TOKENS.colors.bgLibraryCanvas,
   },
   warningStrip: {
     backgroundColor: "#FFF7E8",

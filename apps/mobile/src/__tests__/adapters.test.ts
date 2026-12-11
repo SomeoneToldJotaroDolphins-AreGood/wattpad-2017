@@ -611,13 +611,14 @@ describe("WattpadAdapter", () => {
     assert.ok((requestedUrls[0] ?? "").includes("mature=true"));
     assert.deepEqual(keyword.items.map((w) => w.id), ["wp:2"]);
 
+    const browseStart = requestedUrls.length;
     const browse = await adapter.search({
       source: "wattpad",
       sort: "hot",
       wattpad: { mature: "only" },
     });
-    assert.ok((requestedUrls[1] ?? "").startsWith("https://api.wattpad.com/v4/stories?"));
-    assert.ok((requestedUrls[1] ?? "").includes("mature=1"));
+    assert.ok((requestedUrls[browseStart] ?? "").startsWith("https://api.wattpad.com/v4/stories?"));
+    assert.ok((requestedUrls[browseStart] ?? "").includes("mature=1"));
     assert.deepEqual(browse.items.map((w) => w.id), ["wp:2"]);
   });
 
@@ -735,7 +736,20 @@ describe("WattpadAdapter", () => {
     const result = await adapter.search({ source: "wattpad", q: "magic" });
     assert.equal(result.items[0]?.title, "Unblocked");
     assert.equal(adapter.isProxyFallbackActive(), true);
-    assert.equal(requestedUrls.length, 2);
+    assert.ok(requestedUrls[0]?.startsWith("https://api.wattpad.com/"));
+    assert.ok(
+      requestedUrls[1]?.startsWith(
+        "https://wp-proxy.example.workers.dev/proxy?url=",
+      ),
+    );
+    // Subsequent expansion/related calls use sticky proxy directly without hitting direct host again.
+    assert.ok(
+      requestedUrls
+        .slice(1)
+        .every((u) =>
+          u.startsWith("https://wp-proxy.example.workers.dev/proxy?url="),
+        ),
+    );
   });
 
   it("formats TLS errors cleanly without raw stack traces when no proxy is configured", async () => {
@@ -892,6 +906,153 @@ describe("WattpadAdapter", () => {
         u.startsWith("https://wp-proxy.example.workers.dev/proxy?url="),
       ),
     );
+  });
+
+  it("expands page-1 Wattpad keyword search to surface 'Kletka | Taekook', extracts related tags/stories, respects filters, and skips expansions on page > 1", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: FetchLike = async (input) => {
+      const urlStr = String(input);
+      requestedUrls.push(urlStr);
+      const url = new URL(urlStr);
+      const q = url.searchParams.get("query");
+      const filter = url.searchParams.get("filter");
+
+      if (q === "Kletka" && filter === "hot") {
+        return new Response(
+          JSON.stringify({
+            stories: [
+              {
+                id: "9001",
+                title: "Kletka | Taekook",
+                readCount: 540000,
+                voteCount: 42000,
+                mature: false,
+                isPaywalled: false,
+                completed: true,
+                language: { id: 23, name: "Türkçe" },
+                tags: ["taekook", "bts", "political"],
+                user: { name: "saturnfamesi", username: "saturnfamesi" },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (q === "#kletka") {
+        return new Response(
+          JSON.stringify({
+            stories: [
+              {
+                id: "9002",
+                title: "Prison Letters",
+                description: "A Kletka inspired story.",
+                readCount: 12000,
+                voteCount: 900,
+                mature: false,
+                isPaywalled: false,
+                completed: true,
+                language: { id: 23, name: "Türkçe" },
+                tags: ["taekook", "angst"],
+                user: { name: "writer2" },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (q === "#taekook") {
+        return new Response(
+          JSON.stringify({
+            stories: [
+              {
+                id: "9003",
+                title: "Seoul 1980",
+                readCount: 95000,
+                voteCount: 7200,
+                mature: false,
+                isPaywalled: false,
+                completed: true,
+                language: { id: 23, name: "Türkçe" },
+                tags: ["taekook", "historical"],
+                user: { name: "writer3" },
+              },
+              {
+                id: "9004",
+                title: "Paid Mature Filtered",
+                readCount: 50000,
+                mature: true,
+                isPaywalled: true,
+                completed: false,
+                tags: ["taekook"],
+                user: { name: "writer4" },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      // Primary relevance call misses "Kletka | Taekook" and returns a 0-read stub
+      return new Response(
+        JSON.stringify({
+          stories: [
+            {
+              id: "9000",
+              title: "Kletka",
+              readCount: 0,
+              voteCount: 0,
+              mature: false,
+              isPaywalled: false,
+              completed: true,
+              language: { id: 23, name: "Türkçe" },
+              tags: ["taekook"],
+              user: { name: "stub" },
+            },
+          ],
+          nextUrl: "https://api.wattpad.com/v4/search/stories?offset=20",
+        }),
+        { status: 200 },
+      );
+    };
+
+    const adapter = new WattpadAdapter({ fetchFn: mockFetch });
+    const page1 = await adapter.search({
+      source: "wattpad",
+      q: "Kletka",
+      page: 1,
+      wattpad: {
+        freeOnly: true,
+        mature: "exclude",
+        language: "tr",
+      },
+    });
+
+    assert.equal(page1.items[0]?.id, "wp:9001");
+    assert.equal(page1.items[0]?.title, "Kletka | Taekook");
+    assert.ok(page1.items.some((w) => w.id === "wp:9002"));
+    assert.ok(page1.relatedTags?.some((t) => t.toLowerCase() === "taekook"));
+    assert.deepEqual(
+      page1.relatedItems?.map((w) => w.id),
+      ["wp:9003"],
+    );
+    // Every expansion & related request must preserve active Wattpad filters
+    for (const u of requestedUrls) {
+      const parsed = new URL(u);
+      assert.equal(parsed.searchParams.get("free"), "1");
+      assert.equal(parsed.searchParams.get("mature"), "false");
+      assert.equal(parsed.searchParams.get("language"), "23");
+    }
+
+    const beforePage2 = requestedUrls.length;
+    const page2 = await adapter.search({
+      source: "wattpad",
+      q: "Kletka",
+      page: 2,
+    });
+    assert.equal(requestedUrls.length - beforePage2, 1);
+    assert.equal(page2.relatedItems, undefined);
   });
 });
 
@@ -1181,13 +1342,14 @@ describe("Ao3Adapter (cheerio/slim)", () => {
     assert.equal(filtered.total, 1234);
     assert.deepEqual(filtered.items[0]?.tags.categories, ["M/M", "Gen"]);
 
+    const fallbackStart = requestedUrls.length;
     const fallback = await adapter.search({
       source: "ao3",
       tag: "NonexistentTag",
     });
-    assert.ok(requestedUrls[1]?.includes("/tags/NonexistentTag/works"));
+    assert.ok(requestedUrls[fallbackStart]?.includes("/tags/NonexistentTag/works"));
     assert.ok(
-      requestedUrls[2]?.includes(
+      requestedUrls[fallbackStart + 1]?.includes(
         "/works/search?commit=Search&page=1&work_search%5Bquery%5D=NonexistentTag",
       ),
     );
@@ -1441,5 +1603,92 @@ describe("Ao3Adapter (cheerio/slim)", () => {
       ch2.paragraphs.map((p) => p.html),
       ["Second chapter prose."],
     );
+  });
+
+  it("falls back politely once on sparse AO3 keyword search and skips fallback when >= 5 works return", async () => {
+    const requestedUrls: string[] = [];
+    const buildSearchHtml = (items: Array<{ id: string; title: string; tag: string }>) => `
+      <html><body>
+        <ol class="work index group">
+          ${items
+            .map(
+              (item) => `
+            <li class="work blurb group" id="work_${item.id}">
+              <div class="header module">
+                <h4 class="heading">
+                  <a href="/works/${item.id}">${item.title}</a>
+                  by <a rel="author" href="/users/writer">writer</a>
+                </h4>
+                <h5 class="fandoms heading"><a class="tag">BTS</a></h5>
+              </div>
+              <ul class="tags commas">
+                <li class="freeforms"><a class="tag">${item.tag}</a></li>
+              </ul>
+              <dl class="stats">
+                <dd class="chapters">1/1</dd>
+                <dd class="kudos">100</dd>
+                <dd class="hits">1,000</dd>
+              </dl>
+            </li>`,
+            )
+            .join("")}
+        </ol>
+      </body></html>
+    `;
+
+    let sparseMode = true;
+    const limiter = new PoliteRateLimiter({
+      minDelayMs: 0,
+      fetchFn: async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (!sparseMode) {
+          return new Response(
+            buildSearchHtml([
+              { id: "1", title: "Kletka 1", tag: "Taekook" },
+              { id: "2", title: "Kletka 2", tag: "Taekook" },
+              { id: "3", title: "Kletka 3", tag: "Angst" },
+              { id: "4", title: "Kletka 4", tag: "Historical" },
+              { id: "5", title: "Kletka 5", tag: "Political" },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (url.includes("Kletka*")) {
+          return new Response(
+            buildSearchHtml([
+              { id: "201", title: "Kletka | Taekook", tag: "Taekook" },
+              { id: "202", title: "Leningrad Winter", tag: "Historical" },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response(buildSearchHtml([]), { status: 200 });
+      },
+      sleepFn: async () => undefined,
+    });
+
+    const adapter = new Ao3Adapter({ rateLimiter: limiter });
+    const sparseRes = await adapter.search({ source: "ao3", q: "Kletka" });
+
+    assert.equal(requestedUrls.length, 2);
+    assert.ok(requestedUrls[1]?.includes("work_search%5Bquery%5D=Kletka*"));
+    assert.deepEqual(
+      sparseRes.items.map((w) => w.id),
+      ["ao3:201"],
+    );
+    assert.deepEqual(
+      sparseRes.relatedItems?.map((w) => w.id),
+      ["ao3:202"],
+    );
+    assert.ok(sparseRes.relatedTags?.includes("Taekook"));
+
+    sparseMode = false;
+    const beforeDense = requestedUrls.length;
+    const denseRes = await adapter.search({ source: "ao3", q: "Kletka" });
+    assert.equal(requestedUrls.length - beforeDense, 1);
+    assert.equal(denseRes.items.length, 5);
+    assert.equal(denseRes.relatedItems, undefined);
+    assert.ok(denseRes.relatedTags?.includes("Taekook"));
   });
 });

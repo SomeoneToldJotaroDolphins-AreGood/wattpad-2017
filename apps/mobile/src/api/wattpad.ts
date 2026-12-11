@@ -16,6 +16,13 @@ import {
 import { parseRetryAfterHeaderSeconds, UpstreamError } from "./errors";
 import type { FetchLike } from "./rateLimiter";
 import {
+  buildWattpadTagSlug,
+  cleanPunctuatedQuery,
+  extractRelatedTags,
+  mergeAndRankSearchWorks,
+  tokenizeSearchQuery,
+} from "../utils/searchHelpers";
+import {
   buildWattpadProxyUrl,
   formatWattpadConnectionError,
   isWattpadNetworkOrTlsError,
@@ -924,7 +931,7 @@ export class WattpadAdapter {
         cleanTag,
         isKeywordSearch: true,
       });
-      return this.runStoryQuery(
+      const tagFallback = await this.runStoryQuery(
         "/v4/search/stories",
         fallbackParams,
         query,
@@ -932,9 +939,231 @@ export class WattpadAdapter {
         limit,
         signal,
       );
+      const fallbackTags = extractRelatedTags(
+        tagFallback.items,
+        undefined,
+        cleanTag,
+      );
+      return {
+        ...tagFallback,
+        ...(fallbackTags.length > 0 ? { relatedTags: fallbackTags } : {}),
+      };
     }
 
-    return primary;
+    if (!isKeywordSearch) {
+      if (page === 1 && query.includeRelated !== false) {
+        const browseTags = extractRelatedTags(
+          primary.items,
+          undefined,
+          cleanTag,
+        );
+        if (browseTags.length > 0) {
+          return { ...primary, relatedTags: browseTags };
+        }
+      }
+      return primary;
+    }
+
+    if (page > 1 || query.includeRelated === false) {
+      return primary;
+    }
+
+    if (signal?.aborted) {
+      const abortErr = new Error("Request aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    const expansionLimit = Math.min(limit, 20);
+    const expansionPromises: Array<Promise<SearchResult>> = [];
+
+    // 1. Hot keyword pass: surfaces popular partial/stylized titles missed by relevance-only results.
+    if ((!query.sort || query.sort === "relevance") && !query.wattpad?.completedOnly) {
+      const hotQuery: SearchQuery = { ...query, sort: "hot" };
+      const hotParams = this.buildSearchParams(hotQuery, {
+        limit: expansionLimit,
+        offset: 0,
+        trimmedQuery,
+        cleanTag,
+        isKeywordSearch: true,
+      });
+      expansionPromises.push(
+        this.runStoryQuery(
+          "/v4/search/stories",
+          hotParams,
+          hotQuery,
+          1,
+          expansionLimit,
+          signal,
+        ),
+      );
+    }
+
+    // 2. Hashtag/tag pass: captures stories indexed primarily by #tag (e.g. #kletka).
+    if (!trimmedQuery.startsWith("#") && !cleanTag) {
+      const tagSlug = buildWattpadTagSlug(trimmedQuery);
+      if (tagSlug) {
+        const tagParams = this.buildSearchParams(query, {
+          limit: expansionLimit,
+          offset: 0,
+          trimmedQuery: `#${tagSlug}`,
+          cleanTag,
+          isKeywordSearch: true,
+        });
+        expansionPromises.push(
+          this.runStoryQuery(
+            "/v4/search/stories",
+            tagParams,
+            query,
+            1,
+            expansionLimit,
+            signal,
+          ),
+        );
+      }
+    }
+
+    // 3. Punctuation-cleaned pass: retries stylized inputs like "Kletka | Taekook" as "Kletka Taekook".
+    const cleaned = cleanPunctuatedQuery(trimmedQuery);
+    if (cleaned && cleaned.toLowerCase() !== trimmedQuery.toLowerCase()) {
+      const cleanedParams = this.buildSearchParams(query, {
+        limit: expansionLimit,
+        offset: 0,
+        trimmedQuery: cleaned,
+        cleanTag,
+        isKeywordSearch: true,
+      });
+      expansionPromises.push(
+        this.runStoryQuery(
+          "/v4/search/stories",
+          cleanedParams,
+          query,
+          1,
+          expansionLimit,
+          signal,
+        ),
+      );
+    }
+
+    const expandedWorks: UnifiedWork[] = [];
+    if (expansionPromises.length > 0) {
+      const settled = await Promise.allSettled(expansionPromises);
+      if (signal?.aborted) {
+        const abortErr = new Error("Request aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      for (const entry of settled) {
+        if (entry.status === "fulfilled") {
+          expandedWorks.push(...entry.value.items);
+        }
+      }
+    }
+
+    const merged = mergeAndRankSearchWorks({
+      primary: primary.items,
+      expanded: expandedWorks,
+      rawQuery: trimmedQuery,
+      sort: query.sort,
+    });
+
+    let relatedItems = merged.relatedItems;
+    let relatedTags = extractRelatedTags(
+      [...merged.items, ...relatedItems],
+      trimmedQuery,
+      cleanTag,
+    );
+
+    // Pass 3 (conditional, at most 1 call): fetch related stories from the top co-occurring tag
+    // or longest token if fewer than 6 related works were discovered so far.
+    if (relatedItems.length < 6) {
+      try {
+        const firstTagWithSlug = relatedTags.find(
+          (tag) => buildWattpadTagSlug(tag).length > 0,
+        );
+        const relatedSeedLimit = 12;
+        let seedCandidates: UnifiedWork[] = [];
+
+        if (firstTagWithSlug) {
+          const slug = buildWattpadTagSlug(firstTagWithSlug);
+          const relatedQuery: SearchQuery = { ...query, sort: "hot" };
+          const relatedParams = this.buildSearchParams(relatedQuery, {
+            limit: relatedSeedLimit,
+            offset: 0,
+            trimmedQuery: `#${slug}`,
+            cleanTag: "",
+            isKeywordSearch: true,
+          });
+          const tagRes = await this.runStoryQuery(
+            "/v4/search/stories",
+            relatedParams,
+            relatedQuery,
+            1,
+            relatedSeedLimit,
+            signal,
+          );
+          seedCandidates = tagRes.items;
+        } else if (merged.items.length === 0) {
+          const tokens = tokenizeSearchQuery(trimmedQuery);
+          if (tokens.length >= 2) {
+            const longest = [...tokens].sort((a, b) => b.length - a.length)[0];
+            if (longest && longest.length >= 3) {
+              const tokenQuery: SearchQuery = { ...query, sort: "hot" };
+              const tokenParams = this.buildSearchParams(tokenQuery, {
+                limit: relatedSeedLimit,
+                offset: 0,
+                trimmedQuery: longest,
+                cleanTag,
+                isKeywordSearch: true,
+              });
+              const tokenRes = await this.runStoryQuery(
+                "/v4/search/stories",
+                tokenParams,
+                tokenQuery,
+                1,
+                relatedSeedLimit,
+                signal,
+              );
+              seedCandidates = tokenRes.items;
+            }
+          }
+        }
+
+        if (seedCandidates.length > 0) {
+          const directIds = new Set(merged.items.map((w) => w.id));
+          const seenRelated = new Set(relatedItems.map((w) => w.id));
+          for (const candidate of seedCandidates) {
+            if (relatedItems.length >= 12) break;
+            if (!directIds.has(candidate.id) && !seenRelated.has(candidate.id)) {
+              seenRelated.add(candidate.id);
+              relatedItems.push(candidate);
+            }
+          }
+        }
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        // Keep primary & Pass 2 results intact if related enrichment fails.
+      }
+    }
+
+    if (relatedTags.length < 6 && relatedItems.length > 0) {
+      relatedTags = extractRelatedTags(
+        [...merged.items, ...relatedItems],
+        trimmedQuery,
+        cleanTag,
+      );
+    }
+
+    return {
+      items: merged.items,
+      page,
+      hasMore: primary.hasMore,
+      ...(primary.total !== undefined ? { total: primary.total } : {}),
+      ...(relatedItems.length > 0 ? { relatedItems } : {}),
+      ...(relatedTags.length > 0 ? { relatedTags } : {}),
+    };
   }
 
   async discover(signal?: AbortSignal): Promise<DiscoverResponse> {

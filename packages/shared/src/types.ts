@@ -148,6 +148,7 @@ export interface SearchQuery {
   sort?: SearchSort;
   page?: number;
   limit?: number;
+  includeRelated?: boolean;
   ao3?: Ao3Filters;
   wattpad?: WattpadFilters;
 }
@@ -158,6 +159,8 @@ export interface SearchResult {
   hasMore: boolean;
   total?: number;
   warnings?: string[];
+  relatedItems?: UnifiedWork[];
+  relatedTags?: string[];
 }
 
 export interface DiscoverShelf {

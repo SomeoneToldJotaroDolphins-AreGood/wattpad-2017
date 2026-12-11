@@ -18,6 +18,11 @@ import {
 } from "@wattpad2017/shared";
 import { parseRetryAfterHeaderSeconds, UpstreamError } from "./errors";
 import { PoliteRateLimiter } from "./rateLimiter";
+import {
+  buildAo3FallbackQuery,
+  extractRelatedTags,
+  mergeAndRankSearchWorks,
+} from "../utils/searchHelpers";
 
 type CheerioDoc = ReturnType<typeof loadHtml>;
 
@@ -850,12 +855,16 @@ export class Ao3Adapter {
         (query.sort && query.sort !== "relevance" && query.sort !== "updated"),
     );
 
-    const buildSearchUrl = (extraQuery?: string): string => {
+    const trimmedQuery = query.q?.trim() ?? "";
+    const buildSearchUrl = (
+      extraQuery?: string,
+      includeCleanTag = !extraQuery,
+    ): string => {
       const params = new URLSearchParams();
       params.set("commit", "Search");
       params.set("page", String(page));
 
-      const qValue = extraQuery ?? query.q?.trim();
+      const qValue = extraQuery ?? (trimmedQuery || undefined);
       if (qValue) {
         params.set("work_search[query]", qValue);
       }
@@ -865,7 +874,7 @@ export class Ao3Adapter {
 
       // Generic tapped tags can be relationships, characters, warnings, or freeform —
       // AO3's other_tag_names matches all tag categories, while includeTags targets freeform.
-      if (cleanTag && !extraQuery) {
+      if (cleanTag && includeCleanTag) {
         params.set("work_search[other_tag_names]", cleanTag);
       }
       if (query.ao3?.relationships?.length) {
@@ -990,15 +999,60 @@ export class Ao3Adapter {
     }
 
     const $ = loadHtml(html);
-    const items = this.parseBlurbList($);
+    let items = this.parseBlurbList($);
     const hasMore = $("ol.pagination li.next a").length > 0;
     const total = parseAo3TotalCount($);
+
+    let relatedItems: UnifiedWork[] = [];
+    let relatedTags =
+      page === 1 && query.includeRelated !== false
+        ? extractRelatedTags(items, trimmedQuery, cleanTag)
+        : [];
+
+    if (
+      page === 1 &&
+      trimmedQuery &&
+      query.includeRelated !== false &&
+      items.length < 5
+    ) {
+      const fallbackQuery = buildAo3FallbackQuery(trimmedQuery);
+      if (fallbackQuery && !signal?.aborted) {
+        try {
+          const fallbackHtml = await this.fetchHtml(
+            buildSearchUrl(fallbackQuery, true),
+            upstreamCookie,
+            signal,
+          );
+          const fallbackItems = this.parseBlurbList(loadHtml(fallbackHtml));
+          const merged = mergeAndRankSearchWorks({
+            primary: items,
+            expanded: fallbackItems,
+            rawQuery: trimmedQuery,
+            sort: query.sort,
+          });
+          items = merged.items;
+          relatedItems = merged.relatedItems;
+          relatedTags = extractRelatedTags(
+            [...items, ...relatedItems],
+            trimmedQuery,
+            cleanTag,
+          );
+        } catch (err) {
+          if (signal?.aborted) {
+            throw err;
+          }
+          // Keep primary AO3 results intact if polite fallback fails or is rate-limited.
+        }
+      }
+    }
 
     return {
       items,
       page,
       hasMore,
       ...(total !== undefined ? { total } : {}),
+      ...(relatedItems.length > 0 ? { relatedItems } : {}),
+      ...(relatedTags.length > 0 ? { relatedTags } : {}),
     };
   }
 
