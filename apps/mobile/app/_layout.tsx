@@ -8,6 +8,7 @@ import { StatusBar } from "expo-status-bar";
 import { getDatabase } from "../src/db/schema";
 import { useConfigStore } from "../src/store/useConfigStore";
 import { useReaderStore } from "../src/store/useReaderStore";
+import { useRecommendationStore } from "../src/store/useRecommendationStore";
 import { TOKENS } from "../src/theme/tokens";
 
 export default function RootLayout() {
@@ -25,12 +26,16 @@ export default function RootLayout() {
 
   const hydrate = useConfigStore((state) => state.hydrate);
   const hydrateReader = useReaderStore((state) => state.hydrate);
+  const hydrateRecommendations = useRecommendationStore(
+    (state) => state.hydrate,
+  );
 
   useEffect(() => {
     void hydrate();
     void hydrateReader();
+    void hydrateRecommendations();
     void getDatabase();
-  }, [hydrate, hydrateReader]);
+  }, [hydrate, hydrateReader, hydrateRecommendations]);
 
   return (
     <GestureHandlerRootView style={styles.root}>

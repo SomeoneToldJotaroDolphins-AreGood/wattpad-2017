@@ -59,6 +59,7 @@ import {
   type LibraryWorkRecord,
 } from "../../src/db/schema";
 import { useConfigStore } from "../../src/store/useConfigStore";
+import { useRecommendationStore } from "../../src/store/useRecommendationStore";
 import { TOKENS } from "../../src/theme/tokens";
 import {
   formatCompactCount,
@@ -188,6 +189,14 @@ export default function StoryDetailScreen() {
 
   const work: UnifiedWork | null =
     remoteQuery.data ?? localRecord?.work ?? null;
+
+  const recordedViewIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!work || work.isLocked) return;
+    if (recordedViewIdRef.current === work.id) return;
+    recordedViewIdRef.current = work.id;
+    useRecommendationStore.getState().recordViewedWork(work);
+  }, [work]);
 
   useEffect(() => {
     setAvatarFailed(false);

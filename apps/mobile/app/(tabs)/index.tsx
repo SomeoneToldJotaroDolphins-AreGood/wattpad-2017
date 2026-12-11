@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -24,10 +24,12 @@ import {
   type SearchSort,
   type SourceFilter,
   type UnifiedWork,
+  type WorkId,
 } from "@wattpad2017/shared";
 import { apiClient } from "../../src/api/client";
 import { AppHeader } from "../../src/components/AppHeader";
 import { BookCoverCard } from "../../src/components/BookCoverCard";
+import { ForYouSection } from "../../src/components/ForYouSection";
 import { StatRow } from "../../src/components/StatRow";
 import {
   StoryCarousel,
@@ -40,9 +42,18 @@ import {
 } from "../../src/components/WattpadIcons";
 import {
   getLibraryWorks,
+  getReadingLists,
   type LibraryWorkRecord,
 } from "../../src/db/schema";
+import {
+  buildTasteProfile,
+  planRecommendationQueries,
+  rankRecommendations,
+  type TasteChip,
+} from "../../src/recommendations/engine";
+import { fetchRecommendationCandidates } from "../../src/recommendations/fetcher";
 import { useConfigStore } from "../../src/store/useConfigStore";
+import { useRecommendationStore } from "../../src/store/useRecommendationStore";
 import { TOKENS } from "../../src/theme/tokens";
 import {
   formatCompactCount,
@@ -120,38 +131,117 @@ export default function HomeScreen() {
 
   const configVersion = useConfigStore((s) => s.configVersion);
   const pinnedFandoms = useConfigStore((s) => s.pinnedFandoms);
+  const recentSearches = useConfigStore((s) => s.recentSearches);
+  const configHydrated = useConfigStore((s) => s.hydrated);
   const addPinnedFandom = useConfigStore((s) => s.addPinnedFandom);
   const removePinnedFandom = useConfigStore((s) => s.removePinnedFandom);
+
+  const recentViews = useRecommendationStore((s) => s.recentViews);
+  const dismissedWorks = useRecommendationStore((s) => s.dismissedWorks);
+  const recHydrated = useRecommendationStore((s) => s.hydrated);
+  const dismissWork = useRecommendationStore((s) => s.dismissWork);
+  const undoDismissWork = useRecommendationStore((s) => s.undoDismissWork);
 
   const [activeTab, setActiveTab] = useState<HomeSubTab>("recommended");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [feedSort, setFeedSort] = useState<FeedSortMode>("popular");
-  const [continueRecords, setContinueRecords] = useState<LibraryWorkRecord[]>(
-    [],
+  const [allLibraryRecords, setAllLibraryRecords] = useState<
+    LibraryWorkRecord[]
+  >([]);
+  const [readingListWorkIds, setReadingListWorkIds] = useState<Set<WorkId>>(
+    () => new Set(),
   );
+  const [localLoaded, setLocalLoaded] = useState(false);
+  const [profileNow, setProfileNow] = useState(() => Date.now());
+  const [refreshSeed, setRefreshSeed] = useState(0);
+  const [lastDismissed, setLastDismissed] = useState<{
+    workId: WorkId;
+    title: string;
+  } | null>(null);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [wpFeaturedIndex, setWpFeaturedIndex] = useState(0);
   const [ao3SpotlightIndex, setAo3SpotlightIndex] = useState(0);
   const [newFandomText, setNewFandomText] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadContinueReading = useCallback(async () => {
+  useEffect(() => {
+    return () => {
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+      }
+    };
+  }, []);
+
+  const loadLocalReadingData = useCallback(async () => {
     try {
-      const current = await getLibraryWorks("current");
-      const sorted = [...current].sort((a, b) => {
-        const aTime = a.lastReadAt ?? a.progress?.updatedAt ?? a.addedAt;
-        const bTime = b.lastReadAt ?? b.progress?.updatedAt ?? b.addedAt;
-        return bTime - aTime;
-      });
-      setContinueRecords(sorted.slice(0, 12));
+      const [works, lists] = await Promise.all([
+        getLibraryWorks(),
+        getReadingLists(),
+      ]);
+      setAllLibraryRecords(works);
+      const listIds = new Set<WorkId>();
+      for (const list of lists) {
+        for (const workId of list.workIds) {
+          listIds.add(workId);
+        }
+      }
+      setReadingListWorkIds(listIds);
+      setProfileNow(Date.now());
     } catch {
-      setContinueRecords([]);
+      setAllLibraryRecords([]);
+      setReadingListWorkIds(new Set());
+    } finally {
+      setLocalLoaded(true);
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      void loadContinueReading();
-    }, [loadContinueReading]),
+      void loadLocalReadingData();
+    }, [loadLocalReadingData]),
+  );
+
+  const continueRecords = useMemo(() => {
+    return allLibraryRecords
+      .filter((r) => r.libraryStatus === "current")
+      .sort((a, b) => {
+        const aTime = a.lastReadAt ?? a.progress?.updatedAt ?? a.addedAt;
+        const bTime = b.lastReadAt ?? b.progress?.updatedAt ?? b.addedAt;
+        return bTime - aTime;
+      })
+      .slice(0, 12);
+  }, [allLibraryRecords]);
+
+  const tasteProfile = useMemo(
+    () =>
+      buildTasteProfile({
+        libraryWorks: allLibraryRecords,
+        readingListWorkIds,
+        pinnedFandoms,
+        recentSearches,
+        recentViews,
+        dismissedWorks,
+        nowMs: profileNow,
+      }),
+    [
+      allLibraryRecords,
+      readingListWorkIds,
+      pinnedFandoms,
+      recentSearches,
+      recentViews,
+      dismissedWorks,
+      profileNow,
+    ],
+  );
+
+  const seedQueries = useMemo(
+    () => planRecommendationQueries(tasteProfile, sourceFilter, refreshSeed),
+    [tasteProfile, sourceFilter, refreshSeed],
+  );
+
+  const seedSignature = useMemo(
+    () => JSON.stringify(seedQueries),
+    [seedQueries],
   );
 
   const discoverQuery = useQuery({
@@ -160,6 +250,25 @@ export default function HomeScreen() {
     staleTime: 5 * 60 * 1000,
     retry: 1,
     queryFn: ({ signal }) => apiClient.discover(sourceFilter, signal),
+  });
+
+  const forYouQuery = useQuery({
+    queryKey: [
+      "for-you-candidates",
+      sourceFilter,
+      seedSignature,
+      configVersion,
+    ],
+    enabled:
+      activeTab === "recommended" &&
+      localLoaded &&
+      configHydrated &&
+      recHydrated &&
+      seedQueries.length > 0,
+    staleTime: 10 * 60 * 1000,
+    retry: 1,
+    queryFn: ({ signal }) =>
+      fetchRecommendationCandidates(apiClient, seedQueries, signal),
   });
 
   const feedQuery = useInfiniteQuery({
@@ -200,9 +309,13 @@ export default function HomeScreen() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await loadContinueReading();
+      await loadLocalReadingData();
       if (activeTab === "recommended") {
-        await Promise.all([discoverQuery.refetch(), feedQuery.refetch()]);
+        await Promise.all([
+          discoverQuery.refetch(),
+          forYouQuery.refetch(),
+          feedQuery.refetch(),
+        ]);
       }
     } finally {
       setRefreshing(false);
@@ -239,6 +352,32 @@ export default function HomeScreen() {
   const shelves = discoverQuery.data?.shelves ?? [];
   const warnings = discoverQuery.data?.warnings ?? [];
 
+  const forYouItems = useMemo(() => {
+    const candidatePool: UnifiedWork[] = [
+      ...(forYouQuery.data?.items ?? []),
+      ...featuredWorks,
+    ];
+    for (const shelf of shelves) {
+      candidatePool.push(...shelf.items);
+    }
+    return rankRecommendations({
+      candidates: candidatePool,
+      profile: tasteProfile,
+      sourceFilter,
+      limit: 16,
+      refreshSeed,
+      nowMs: profileNow,
+    });
+  }, [
+    forYouQuery.data?.items,
+    featuredWorks,
+    shelves,
+    tasteProfile,
+    sourceFilter,
+    refreshSeed,
+    profileNow,
+  ]);
+
   const wattpadFeatured = useMemo(
     () => featuredWorks.filter((w) => w.source === "wattpad"),
     [featuredWorks],
@@ -258,12 +397,13 @@ export default function HomeScreen() {
 
   const curatedIds = useMemo(() => {
     const ids = new Set<string>();
+    for (const rec of forYouItems.slice(0, 4)) ids.add(rec.work.id);
     for (const w of featuredWorks) ids.add(w.id);
     for (const shelf of shelves) {
       for (const w of shelf.items) ids.add(w.id);
     }
     return ids;
-  }, [featuredWorks, shelves]);
+  }, [forYouItems, featuredWorks, shelves]);
 
   const feedItems = useMemo(() => {
     const pages = feedQuery.data?.pages ?? [];
@@ -386,6 +526,77 @@ export default function HomeScreen() {
     setNewFandomText("");
   };
 
+  const handleRefreshForYou = useCallback(() => {
+    setProfileNow(Date.now());
+    setRefreshSeed((prev) => prev + 1);
+    setLastDismissed(null);
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+  }, []);
+
+  const handleDismissForYou = useCallback(
+    (work: UnifiedWork) => {
+      dismissWork(work);
+      setLastDismissed({ workId: work.id, title: work.title });
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+      }
+      dismissTimerRef.current = setTimeout(() => {
+        setLastDismissed(null);
+        dismissTimerRef.current = null;
+      }, 6000);
+    },
+    [dismissWork],
+  );
+
+  const handleUndoDismiss = useCallback(
+    (workId: WorkId) => {
+      undoDismissWork(workId);
+      setLastDismissed(null);
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+    },
+    [undoDismissWork],
+  );
+
+  const handlePressTasteChip = useCallback(
+    (chip: TasteChip) => {
+      if (chip.kind === "fandom") {
+        router.push({
+          pathname: "/(tabs)/search",
+          params: { fandom: chip.label, source: "ao3" },
+        });
+        return;
+      }
+      if (chip.kind === "relationship") {
+        router.push({
+          pathname: "/(tabs)/search",
+          params: { tag: chip.label, source: "ao3", sort: "votes" },
+        });
+        return;
+      }
+      if (chip.kind === "search") {
+        router.push({
+          pathname: "/(tabs)/search",
+          params: { q: chip.label, source: sourceFilter },
+        });
+        return;
+      }
+      router.push({
+        pathname: "/(tabs)/search",
+        params: {
+          tag: chip.label,
+          source: chip.sourceHint ?? sourceFilter,
+        },
+      });
+    },
+    [router, sourceFilter],
+  );
+
   const clampedWpFeaturedIndex = Math.max(
     0,
     Math.min(Math.max(0, wattpadFeatured.length - 1), wpFeaturedIndex),
@@ -422,6 +633,36 @@ export default function HomeScreen() {
         onActionPress={() => router.push("/(tabs)/library")}
         onPressItem={handleOpenContinueItem}
         onLongPressItem={(item) => handleOpenStory(item.work)}
+      />
+
+      {/* Personalized For You Recommendations */}
+      <ForYouSection
+        items={forYouItems}
+        tasteChips={tasteProfile.topTasteChips}
+        signalStrength={tasteProfile.signalStrength}
+        libraryCount={tasteProfile.libraryCount}
+        isLoading={
+          !localLoaded ||
+          !configHydrated ||
+          !recHydrated ||
+          (forYouQuery.isLoading && forYouItems.length === 0)
+        }
+        isRefreshing={forYouQuery.isFetching && forYouItems.length > 0}
+        warnings={forYouQuery.data?.warnings}
+        errorMessage={
+          forYouQuery.isError && forYouItems.length === 0
+            ? forYouQuery.error instanceof Error
+              ? forYouQuery.error.message
+              : "Could not load personalized recommendations."
+            : null
+        }
+        lastDismissed={lastDismissed}
+        onPressWork={handleOpenStory}
+        onDismissWork={handleDismissForYou}
+        onUndoDismiss={handleUndoDismiss}
+        onRefresh={handleRefreshForYou}
+        onPressTasteChip={handlePressTasteChip}
+        onOpenBrowse={() => setActiveTab("browse")}
       />
 
       {/* Loading / error states for initial discover */}
